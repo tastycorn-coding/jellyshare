@@ -1,4 +1,6 @@
-﻿# Jellyshare (Early Testing)
+﻿![Jellyshare](images/logo.jpg)
+
+# Jellyshare (Early Testing)
 
 A Jellyfin plugin that brings movies and TV shows from friends' Jellyfin servers into your own library. When you and a friend both have something, your copy is the one that plays.
 

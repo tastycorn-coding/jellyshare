@@ -86,6 +86,7 @@ $manifestPlugin = [pscustomobject][ordered]@{
     overview    = $meta.overview
     owner       = $meta.owner
     category    = $meta.category
+    imageUrl    = "https://raw.githubusercontent.com/$Repo/main/images/logo.jpg"
     versions    = @($entry) + $versions
 }
 [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot "manifest.json"), (ConvertTo-Json -InputObject @($manifestPlugin) -Depth 5))
