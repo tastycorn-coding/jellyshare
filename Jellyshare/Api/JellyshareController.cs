@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.ComponentModel.DataAnnotations;
 using System.Linq;
 using System.Net.Http;
@@ -52,10 +52,9 @@ public class JellyshareController : ControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult<object>> AddFriend([FromBody] AddFriendRequest body, CancellationToken cancellationToken)
     {
-        var plugin = Plugin.Instance!;
-        if (!Uri.TryCreate(body.Url?.Trim(), UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+        if (!Uri.TryCreate(body.Url?.Trim(), UriKind.Absolute, out var uri) || !Sharing.NetworkRules.IsSafeAddress(uri))
         {
-            return BadRequest("Enter the friend's server address, starting with https://");
+            return BadRequest("Enter the friend's server address, starting with https:// (plain http only works for an address on your own network, so the password isn't sent unencrypted).");
         }
 
         var friend = new FriendServer
@@ -67,9 +66,58 @@ public class JellyshareController : ControllerBase
             CfAccessClientSecret = body.CfAccessClientSecret?.Trim() ?? string.Empty,
         };
 
+        return await ConnectAsync(friend, body.Password ?? string.Empty, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Adds a friend from the invite code they sent: their server creates your user, and Jellyshare
+    /// logs in with it. No username or password to type.
+    /// </summary>
+    [HttpPost("Friends/FromInvite")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public async Task<ActionResult<object>> AddFriendFromInvite([FromBody] InviteFriendRequest body, CancellationToken cancellationToken)
+    {
+        if (!Sharing.InviteCodes.TryParse(body.Code, out var url, out var token))
+        {
+            return BadRequest("That doesn't look like a Jellyshare invite code. Paste the whole code, starting with " + Sharing.InviteCodes.Prefix);
+        }
+
+        var friend = new FriendServer
+        {
+            Url = url,
+            CfAccessClientId = body.CfAccessClientId?.Trim() ?? string.Empty,
+            CfAccessClientSecret = body.CfAccessClientSecret?.Trim() ?? string.Empty,
+        };
+
+        string password;
         try
         {
-            await _friendClient.LoginAsync(friend, body.Password ?? string.Empty, cancellationToken).ConfigureAwait(false);
+            var (userName, pw, serverName) = await _friendClient.RedeemInviteAsync(friend, token, _appHost.FriendlyName, cancellationToken).ConfigureAwait(false);
+            friend.Username = userName;
+            friend.Name = !string.IsNullOrWhiteSpace(body.Name) ? body.Name.Trim()
+                : !string.IsNullOrWhiteSpace(serverName) ? serverName
+                : new Uri(url).Host;
+            password = pw;
+        }
+        catch (FriendServerException ex)
+        {
+            return BadRequest(ex.Message);
+        }
+        catch (HttpRequestException ex)
+        {
+            return BadRequest("Could not reach their server: " + ex.Message);
+        }
+
+        return await ConnectAsync(friend, password, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Logs in, sets up direct links if they can, saves the friend and starts a sync.</summary>
+    private async Task<ActionResult<object>> ConnectAsync(FriendServer friend, string password, CancellationToken cancellationToken)
+    {
+        var plugin = Plugin.Instance!;
+        try
+        {
+            await _friendClient.LoginAsync(friend, password, cancellationToken).ConfigureAwait(false);
         }
         catch (FriendServerException ex)
         {
@@ -111,6 +159,11 @@ public class JellyshareController : ControllerBase
         if (friend is null)
         {
             return NotFound();
+        }
+
+        if (!Uri.TryCreate(friend.Url, UriKind.Absolute, out var saved) || !Sharing.NetworkRules.IsSafeAddress(saved))
+        {
+            return BadRequest("Their address is plain http over the internet, which would send the password unencrypted. Remove this friend and add them again with their https address.");
         }
 
         // Log in on a copy, so a failed attempt leaves the saved login alone.
@@ -266,33 +319,13 @@ public class JellyshareController : ControllerBase
     {
         var config = Plugin.Instance!.Configuration;
         var friend = config.Friends.FirstOrDefault(f => f.Id == friendId && f.Enabled);
-        if (!IsFromThisMachine(HttpContext) || friend is null || !StreamSigner.Verify(config.SigningSecret, friendId, itemId, sig))
+        if (!Sharing.NetworkRules.IsFromThisMachine(HttpContext) || friend is null || !StreamSigner.Verify(config.SigningSecret, friendId, itemId, sig))
         {
             Response.StatusCode = StatusCodes.Status404NotFound;
             return;
         }
 
         await _proxy.ProxyAsync(HttpContext, friend, itemId, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// True for requests made on this machine (Jellyfin's own relay, ffmpeg, ffprobe).
-    /// cloudflared and reverse proxies usually run on the same machine and also connect from
-    /// loopback, so requests carrying their forwarding headers are refused.
-    /// </summary>
-    private static bool IsFromThisMachine(HttpContext context)
-    {
-        var remote = context.Connection.RemoteIpAddress;
-        if (remote is null || !System.Net.IPAddress.IsLoopback(remote))
-        {
-            return false;
-        }
-
-        var headers = context.Request.Headers;
-        return !headers.ContainsKey("Cf-Connecting-IP")
-            && !headers.ContainsKey("X-Forwarded-For")
-            && !headers.ContainsKey("X-Real-IP")
-            && !headers.ContainsKey("Forwarded");
     }
 }
 
@@ -302,6 +335,19 @@ public class ReconnectRequest
     public string? Username { get; set; }
 
     public string? Password { get; set; }
+}
+
+public class InviteFriendRequest
+{
+    [Required]
+    public string? Code { get; set; }
+
+    /// <summary>Gets or sets what to call them; defaults to their server's name.</summary>
+    public string? Name { get; set; }
+
+    public string? CfAccessClientId { get; set; }
+
+    public string? CfAccessClientSecret { get; set; }
 }
 
 public class AddFriendRequest

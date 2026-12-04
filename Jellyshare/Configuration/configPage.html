@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="utf-8">
@@ -26,6 +26,10 @@
                     <label><input is="emby-checkbox" type="checkbox" id="SendAppsDirect" /><span>Stream straight from friends who run Jellyshare</span></label>
                     <div class="fieldDescription">Apps get a short-lived link to the friend's server, so the video doesn't pass through yours. Friends without Jellyshare, or behind Cloudflare Access, always relay through your server.</div>
                 </div>
+                <div class="checkboxContainer">
+                    <label><input is="emby-checkbox" type="checkbox" id="HideOfflineFriends" /><span>Hide a friend's movies and episodes while their server is offline</span></label>
+                    <div class="fieldDescription">Friends are checked every 5 minutes. After two failed checks their items are hidden from every user and app (Jellyshare adds a "Jellyshare offline" tag to the items and to each user's blocked tags). They come back, watched status and all, as soon as the server answers.</div>
+                </div>
                 <div class="inputContainer">
                     <input is="emby-input" type="text" id="RelayOnlyApps" label="Apps that always relay (optional)" />
                     <div class="fieldDescription">Comma-separated app names as Dashboard → Devices shows them, e.g. "Jellyfin Roku". Use for any app that fails to play friends' videos directly.</div>
@@ -49,12 +53,38 @@
             <p class="fieldDescription">Revoking stops their direct links at once. To stop sharing entirely, also disable the user you made for them.</p>
             <div id="PeerList"></div>
 
+            <form id="InviteForm" style="margin-top:1.5em">
+                <h3>Invite a friend</h3>
+                <p class="fieldDescription">Creates a code to send your friend. When they paste it into their Jellyshare, a user is made for them here that sees only the libraries you tick (hidden from the login screen, not an administrator). No passwords to send. A code works once and lasts 7 days.</p>
+                <div class="inputContainer"><input is="emby-input" type="text" id="InviteName" label="Friend's name" required /></div>
+                <div class="inputContainer">
+                    <input is="emby-input" type="url" id="PublicUrl" label="Your server's address, as friends reach it" required />
+                    <div class="fieldDescription">For example your Cloudflare Tunnel hostname, https://jellyfin.example.com</div>
+                </div>
+                <div id="InviteLibraries" style="margin-bottom:1em"></div>
+                <button is="emby-button" type="submit" class="raised button-submit block"><span>Create invite code</span></button>
+                <div id="InviteResult" style="display:none;margin-top:1em">
+                    <p>Send this code to your friend:</p>
+                    <textarea id="InviteCode" readonly rows="3" style="width:100%;font-family:monospace"></textarea>
+                    <button is="emby-button" type="button" id="CopyInvite" class="raised"><span>Copy</span></button>
+                </div>
+            </form>
+            <div id="InviteList"></div>
+
             <h3 style="margin-top:2em">Friends</h3>
             <p class="fieldDescription">Higher in the list wins when two friends have the same movie.</p>
             <div id="FriendList"></div>
 
+            <form id="InviteFriendForm" style="margin-top:1.5em">
+                <h3>Add a friend with an invite code</h3>
+                <p class="fieldDescription">If your friend runs Jellyshare, they can create a code under "Invite a friend" on their Jellyshare page.</p>
+                <div class="inputContainer"><textarea id="InviteCodeInput" rows="3" style="width:100%;font-family:monospace" placeholder="jellyshare1:…" required></textarea></div>
+                <div class="inputContainer"><input is="emby-input" type="text" id="InviteFriendName" label="Name (optional; defaults to their server's name)" /></div>
+                <button is="emby-button" type="submit" class="raised button-submit block"><span>Add friend</span></button>
+            </form>
+
             <form id="AddFriendForm" style="margin-top:1.5em">
-                <h3>Add a friend</h3>
+                <h3>Or add a friend by hand</h3>
                 <p class="fieldDescription">Ask your friend to create a normal (not administrator) user on their server for you, with access to only the libraries they want to share.</p>
                 <div class="inputContainer"><input is="emby-input" type="text" id="FriendName" label="Name (for you)" /></div>
                 <div class="inputContainer"><input is="emby-input" type="url" id="FriendUrl" label="Their server address" required /></div>
@@ -116,6 +146,7 @@
                         + '<div style="flex:1"><b>' + esc(f.Name) + '</b> <span class="fieldDescription">' + esc(f.Url) + '</span>'
                         + ' <span class="fieldDescription">· ' + (f.PeerId && !f.CfAccessClientId ? 'streams directly' : 'relays through your server') + '</span>'
                         + '<div class="fieldDescription">' + (f.LastSync ? esc(new Date(f.LastSync).toLocaleString()) + ' — ' + esc(f.LastSyncResult) : 'Not synced yet') + '</div>'
+                        + (f.OfflineSince ? '<div class="fieldDescription" style="color:#e0a030">Offline since ' + esc(new Date(f.OfflineSince).toLocaleString()) + (config.HideOfflineFriends ? ': their items are hidden until it answers again.' : '.') + '</div>' : '')
                         + '<label style="display:inline-flex;gap:.5em;align-items:center;margin-top:.3em"><input type="checkbox" data-hide-new="' + f.Id + '"' + (f.HideFromNew ? ' checked' : '') + ' />'
                         + '<span>Keep out of Recently Added</span></label>'
                         + '<br><label style="display:inline-flex;gap:.5em;align-items:center;margin-top:.3em"><input type="checkbox" data-fof="' + f.Id + '"' + (f.IncludeFriendsOfFriends ? ' checked' : '') + ' />'
@@ -154,6 +185,30 @@
                 }).join('');
             }
 
+            function renderInvites(config) {
+                const now = new Date();
+                const open = (config.Invites || []).filter(function (i) { return new Date(i.Expires) > now; });
+                page.querySelector('#InviteList').innerHTML = open.length ? '<p class="fieldDescription" style="margin-top:1em">Invites not used yet:</p>' + open.map(function (i) {
+                    return '<div class="listItem" style="display:flex;gap:1em;align-items:center;padding:.3em 0">'
+                        + '<div style="flex:1">' + esc(i.Name) + ' <span class="fieldDescription">expires ' + esc(new Date(i.Expires).toLocaleString()) + '</span></div>'
+                        + '<button is="emby-button" type="button" class="raised" data-cancel-invite="' + i.Id + '">Cancel</button></div>';
+                }).join('') : '';
+
+                const url = page.querySelector('#PublicUrl');
+                if (!url.value) {
+                    const here = window.location.origin;
+                    url.value = config.PublicUrl || (/localhost|127\.0\.0\.1|^https?:\/\/(10|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(here) ? '' : here);
+                }
+
+                ApiClient.ajax({ type: 'GET', url: ApiClient.getUrl('Jellyshare/Libraries'), dataType: 'json' }).then(function (libs) {
+                    const box = page.querySelector('#InviteLibraries');
+                    const own = (libs || []).filter(function (l) { return !l.OnlyFriends; });
+                    box.innerHTML = '<p class="fieldDescription">Libraries to share:</p>' + (own.length ? own.map(function (l) {
+                        return '<label style="display:flex;gap:.5em;align-items:center"><input type="checkbox" data-invite-lib="' + esc(l.Id) + '" /><span>' + esc(l.Name) + '</span></label>';
+                    }).join('') : '<p>No libraries found.</p>');
+                });
+            }
+
             function load() {
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
@@ -161,11 +216,13 @@
                     page.querySelector('#ShowsLibraryPath').value = config.ShowsLibraryPath || '';
                     page.querySelector('#SendAppsDirect').checked = config.SendAppsDirect;
                     page.querySelector('#RelayOnlyApps').value = config.RelayOnlyApps || '';
+                    page.querySelector('#HideOfflineFriends').checked = config.HideOfflineFriends;
                     page.querySelector('#AllowDirectLinks').checked = config.AllowDirectLinks;
                     page.querySelector('#LinkIdleMinutes').value = config.LinkIdleMinutes;
                     page.querySelector('#LinkMaxHours').value = config.LinkMaxHours;
                     renderFriends(config);
                     renderPeers(config);
+                    renderInvites(config);
                     Dashboard.hideLoadingMsg();
                 });
             }
@@ -180,6 +237,7 @@
                     config.ShowsLibraryPath = page.querySelector('#ShowsLibraryPath').value.trim();
                     config.SendAppsDirect = page.querySelector('#SendAppsDirect').checked;
                     config.RelayOnlyApps = page.querySelector('#RelayOnlyApps').value.trim();
+                    config.HideOfflineFriends = page.querySelector('#HideOfflineFriends').checked;
                     config.AllowDirectLinks = page.querySelector('#AllowDirectLinks').checked;
                     config.LinkIdleMinutes = Math.max(5, parseInt(page.querySelector('#LinkIdleMinutes').value, 10) || 120);
                     config.LinkMaxHours = Math.max(1, parseInt(page.querySelector('#LinkMaxHours').value, 10) || 24);
@@ -188,6 +246,61 @@
                         // Start importing into the (possibly new) folders right away.
                         call('POST', 'Jellyshare/Sync/Queue');
                     });
+                });
+            });
+
+            page.querySelector('#InviteForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                const ids = Array.prototype.map.call(page.querySelectorAll('[data-invite-lib]:checked'), function (b) { return b.getAttribute('data-invite-lib'); });
+                if (!ids.length) {
+                    Dashboard.alert('Tick at least one library to share.');
+                    return;
+                }
+                Dashboard.showLoadingMsg();
+                ApiClient.ajax({
+                    type: 'POST',
+                    url: ApiClient.getUrl('Jellyshare/Invites'),
+                    data: JSON.stringify({ Name: page.querySelector('#InviteName').value, ServerUrl: page.querySelector('#PublicUrl').value, LibraryIds: ids }),
+                    contentType: 'application/json',
+                    dataType: 'json'
+                }).then(function (r) {
+                    Dashboard.hideLoadingMsg();
+                    page.querySelector('#InviteCode').value = r.Code;
+                    page.querySelector('#InviteResult').style.display = 'block';
+                    page.querySelector('#InviteName').value = '';
+                    ApiClient.getPluginConfiguration(pluginId).then(renderInvites);
+                }, function (err) {
+                    Dashboard.hideLoadingMsg();
+                    errorText(err).then(function (t) { Dashboard.alert('Could not create the invite: ' + t); });
+                });
+            });
+
+            page.querySelector('#CopyInvite').addEventListener('click', function () {
+                const code = page.querySelector('#InviteCode');
+                code.select();
+                (navigator.clipboard ? navigator.clipboard.writeText(code.value) : Promise.reject()).then(null, function () { document.execCommand('copy'); });
+            });
+
+            page.querySelector('#InviteList').addEventListener('click', function (e) {
+                const cancel = e.target.closest('[data-cancel-invite]');
+                if (cancel && confirm('Cancel this invite? The code stops working.')) {
+                    call('DELETE', 'Jellyshare/Invites/' + cancel.getAttribute('data-cancel-invite')).then(load);
+                }
+            });
+
+            page.querySelector('#InviteFriendForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                Dashboard.showLoadingMsg();
+                call('POST', 'Jellyshare/Friends/FromInvite', {
+                    Code: page.querySelector('#InviteCodeInput').value,
+                    Name: page.querySelector('#InviteFriendName').value
+                }).then(function () {
+                    page.querySelector('#InviteFriendForm').reset();
+                    Dashboard.alert('Friend added. Importing their library now; it can take a few minutes.');
+                    load();
+                }, function (err) {
+                    Dashboard.hideLoadingMsg();
+                    errorText(err).then(function (t) { Dashboard.alert('Could not add friend: ' + t); });
                 });
             });
 

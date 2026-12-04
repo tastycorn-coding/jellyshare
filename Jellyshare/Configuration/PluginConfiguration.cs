@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using MediaBrowser.Model.Plugins;
 
@@ -39,6 +39,13 @@ public class PluginConfiguration : BasePluginConfiguration
     public string RelayOnlyApps { get; set; } = string.Empty;
 
     /// <summary>
+    /// Gets or sets a value indicating whether a friend's movies and episodes are hidden while
+    /// their server can't be reached, so nothing shows that won't play.
+    /// </summary>
+    public bool HideOfflineFriends { get; set; } = true;
+
+
+    /// <summary>
     /// Gets or sets the HMAC key for signing this server's internal stream links. Generated on first run.
     /// </summary>
     public string SigningSecret { get; set; } = string.Empty;
@@ -58,6 +65,43 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Gets or sets the friends' servers registered to create direct links to this server.</summary>
     public List<SharePeer> Peers { get; set; } = new();
+
+    /// <summary>
+    /// Gets or sets this server's address as friends reach it (e.g. its Cloudflare Tunnel hostname),
+    /// put into invite codes.
+    /// </summary>
+    public string PublicUrl { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets invites not used yet.</summary>
+    public List<ShareInvite> Invites { get; set; } = new();
+
+    /// <summary>
+    /// Gets or sets the users created by invites: friends, who never get friends' media from this
+    /// server except as <see cref="Sharing.ReshareRules"/> allows.
+    /// </summary>
+    public List<Guid> InvitedUserIds { get; set; } = new();
+}
+
+/// <summary>
+/// An invite code not used yet. The friend's user is only created when they use it, so an unused
+/// invite leaves nothing behind.
+/// </summary>
+public class ShareInvite
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    /// <summary>Gets or sets who it's for, as you named them; also their username.</summary>
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the SHA-256 of the code's token. The token itself is not kept.</summary>
+    public string TokenHash { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the libraries the friend's user may see.</summary>
+    public List<Guid> LibraryIds { get; set; } = new();
+
+    public DateTime Created { get; set; } = DateTime.UtcNow;
+
+    public DateTime Expires { get; set; }
 }
 
 /// <summary>A friend whose library you watch.</summary>
@@ -113,6 +157,9 @@ public class FriendServer
     public bool OffersFriendsOfFriends { get; set; }
 
     public DateTime? LastSync { get; set; }
+
+    /// <summary>Gets or sets when their server stopped answering, or null while it answers.</summary>
+    public DateTime? OfflineSince { get; set; }
 
     public string LastSyncResult { get; set; } = string.Empty;
 }

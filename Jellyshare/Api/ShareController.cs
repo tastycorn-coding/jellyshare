@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -61,7 +61,7 @@ public class ShareController : ControllerBase
             return Unauthorized();
         }
 
-        var serverId = (body.ServerId ?? string.Empty).Trim();
+        var serverId = Limit(body.ServerId, 64);
         var previous = plugin.Configuration.Peers.FirstOrDefault(p => p.UserId == userId && p.ServerId == serverId);
 
         // A new registration (and secret) every time, so re-registering kills the old links.
@@ -72,16 +72,19 @@ public class ShareController : ControllerBase
             ServerId = serverId,
             Secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),
             UserName = user.Username,
-            ServerName = (body.ServerName ?? string.Empty).Trim(),
+            ServerName = Limit(body.ServerName, 100),
             AllowReshare = previous?.AllowReshare ?? false,
             ShareFriendsLibraries = previous?.ShareFriendsLibraries ?? false,
             Created = DateTime.UtcNow,
         };
 
-        plugin.Mutate(c => c.Peers = c.Peers
-            .Where(p => !(p.UserId == userId && p.ServerId == serverId))
-            .Append(peer)
-            .ToList());
+        // Any logged-in user can call this, so each user keeps only a few registrations.
+        plugin.Mutate(c =>
+        {
+            var others = c.Peers.Where(p => !(p.UserId == userId && p.ServerId == serverId)).ToList();
+            var stale = others.Where(p => p.UserId == userId).OrderByDescending(p => p.Created).Skip(MaxPeersPerUser - 1).Select(p => p.Id).ToHashSet();
+            c.Peers = others.Where(p => !stale.Contains(p.Id)).Append(peer).ToList();
+        });
 
         _logger.LogInformation("Jellyshare: {Server} registered for direct links as {User}", peer.ServerName, user.Username);
         return Ok(new { PeerId = peer.Id.ToString("N"), peer.Secret, peer.AllowReshare });
@@ -198,6 +201,38 @@ public class ShareController : ControllerBase
     }
 
     /// <summary>
+    /// Friends of friends: one of the owner's separate subtitle files, from the copy this server
+    /// keeps next to its .strm. Same access as <see cref="ResharedItems"/>; subtitles are small,
+    /// so unlike video they are served from here.
+    /// </summary>
+    [HttpGet("Reshare/Subtitles/{itemId}/{index}")]
+    [Authorize]
+    public ActionResult ResharedSubtitle([FromRoute] Guid itemId, [FromRoute] int index)
+    {
+        if (!Guid.TryParse(User.FindFirst("Jellyfin-UserId")?.Value, out var userId)
+            || ReshareRules.PeerSharingFriendsLibraries(userId) is null)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (_libraryManager.GetItemById(itemId) is not Video item || !ReshareRules.TryGetReshareOrigin(item, out _))
+        {
+            return NotFound();
+        }
+
+        var stream = ExternalSubtitles(item).FirstOrDefault(s => s.Index == index);
+        var folder = Path.GetDirectoryName(item.Path);
+        if (stream?.Path is null || folder is null
+            || !string.Equals(Path.GetDirectoryName(Path.GetFullPath(stream.Path)), Path.GetFullPath(folder), StringComparison.OrdinalIgnoreCase)
+            || !System.IO.File.Exists(stream.Path))
+        {
+            return NotFound();
+        }
+
+        return PhysicalFile(stream.Path, "text/plain; charset=utf-8");
+    }
+
+    /// <summary>
     /// Serves a shared file to a friend's app. Anonymous because apps can't log in to this server;
     /// the link's signature, age, idle time and the friend user's access decide.
     /// For an item this server got from its own friend, the app is redirected to that friend
@@ -267,6 +302,15 @@ public class ShareController : ControllerBase
         return PhysicalFile(item.Path, MimeTypes.GetMimeType(item.Path) ?? "application/octet-stream", enableRangeProcessing: true);
     }
 
+    /// <summary>Registrations kept per user; the oldest go first.</summary>
+    private const int MaxPeersPerUser = 5;
+
+    private static string Limit(string? text, int length)
+    {
+        var cleaned = new string((text ?? string.Empty).Where(c => !char.IsControl(c)).ToArray()).Trim();
+        return cleaned.Length > length ? cleaned[..length] : cleaned;
+    }
+
     private static RemoteItem ToRemote(BaseItem item) => new()
     {
         Id = item.Id.ToString("N"),
@@ -278,7 +322,27 @@ public class ShareController : ControllerBase
         ParentIndexNumber = item.ParentIndexNumber,
         IndexNumber = item.IndexNumber,
         IndexNumberEnd = (item as Episode)?.IndexNumberEnd,
+        MediaStreams = item is Video video
+            ? ExternalSubtitles(video).Select(s => new RemoteStream
+            {
+                Type = "Subtitle",
+                Index = s.Index,
+                Codec = s.Codec,
+                Language = s.Language,
+                Title = s.Title,
+                IsExternal = true,
+                IsDefault = s.IsDefault,
+                IsForced = s.IsForced,
+                IsHearingImpaired = s.IsHearingImpaired,
+            }).ToList()
+            : null,
     };
+
+    /// <summary>A Jellyshare item's separate text subtitle files, as Jellyfin found them next to its .strm.</summary>
+    private static IEnumerable<MediaBrowser.Model.Entities.MediaStream> ExternalSubtitles(Video video) =>
+        video.GetMediaStreams().Where(s => s.IsExternal
+            && s.Type == MediaBrowser.Model.Entities.MediaStreamType.Subtitle
+            && RemoteStream.SidecarExtension(s.Codec) is not null);
 }
 
 public class RegisterRequest

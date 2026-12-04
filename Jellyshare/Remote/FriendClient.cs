@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -22,6 +23,9 @@ public class FriendClient
 
     private const string ClientVersion = "0.1.0";
     private const int PageSize = 1000;
+
+    /// <summary>Far above any real subtitle file.</summary>
+    private const int MaxSubtitleBytes = 10 * 1024 * 1024;
 
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
@@ -57,6 +61,36 @@ public class FriendClient
 
         friend.AccessToken = auth.AccessToken;
         friend.RemoteUserId = auth.User.Id;
+    }
+
+    /// <summary>
+    /// Uses an invite code's token on the friend's server, which creates the user they share with
+    /// you. Returns that user's name and one-time password, and their server's name.
+    /// </summary>
+    public async Task<(string UserName, string Password, string ServerName)> RedeemInviteAsync(FriendServer friend, string token, string ourServerName, CancellationToken cancellationToken)
+    {
+        using var request = NewRequest(HttpMethod.Post, friend, "Jellyshare/Invite/Redeem", token: null);
+        request.Content = JsonContent.Create(new { Token = token, ServerName = ourServerName });
+
+        using var response = await Client().SendAsync(request, cancellationToken).ConfigureAwait(false);
+        // Their answer's text is never shown as is: it comes from another server.
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            throw new FriendServerException("Their server didn't accept this code. It may have been used already, cancelled or expired (codes last 7 days), or their Jellyshare may need updating.");
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new FriendServerException($"Their server answered {(int)response.StatusCode} {response.ReasonPhrase}.");
+        }
+
+        var result = await response.Content.ReadFromJsonAsync<RedeemResult>(JsonOptions, cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(result?.UserName) || string.IsNullOrEmpty(result.Password))
+        {
+            throw new FriendServerException("Their server sent an unexpected answer to the invite code.");
+        }
+
+        return (result.UserName, result.Password, result.ServerName ?? string.Empty);
     }
 
     /// <summary>
@@ -157,18 +191,21 @@ public class FriendClient
 
     /// <summary>
     /// Lists every item of one type (Movie, Series, Episode) the friend's user can see.
+    /// Movies and episodes come with their streams, to find separate subtitle files.
     /// </summary>
     public async Task<List<RemoteItem>> GetItemsAsync(FriendServer friend, string itemType, CancellationToken cancellationToken)
     {
+        var fields = itemType == "Series" ? "ProviderIds,Path" : "ProviderIds,Path,MediaStreams";
         var all = new List<RemoteItem>();
         var start = 0;
         while (true)
         {
             var path = string.Format(
                 CultureInfo.InvariantCulture,
-                "Items?userId={0}&IncludeItemTypes={1}&Recursive=true&Fields=ProviderIds,Path&EnableImages=false&EnableUserData=false&StartIndex={2}&Limit={3}",
+                "Items?userId={0}&IncludeItemTypes={1}&Recursive=true&Fields={2}&EnableImages=false&EnableUserData=false&StartIndex={3}&Limit={4}",
                 Uri.EscapeDataString(friend.RemoteUserId),
                 itemType,
+                fields,
                 start,
                 PageSize);
 
@@ -198,6 +235,63 @@ public class FriendClient
     }
 
     /// <summary>
+    /// Whether the friend's server answers at all (through their tunnel). Never throws for
+    /// network problems. A Cloudflare error page (their server down behind the tunnel) counts as no.
+    /// </summary>
+    public async Task<bool> PingAsync(FriendServer friend, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(timeout);
+        try
+        {
+            using var request = NewRequest(HttpMethod.Get, friend, "System/Info/Public", token: null);
+            using var response = await Client().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+            return response.IsSuccessStatusCode;
+        }
+        catch (Exception ex) when (ex is HttpRequestException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Downloads one of a friend's separate subtitle files, in its own format.
+    /// For a friend-of-a-friend item, the friend serves the copy they keep of the owner's file.
+    /// </summary>
+    public async Task<byte[]> DownloadSubtitleAsync(FriendServer friend, string remoteItemId, int index, string extension, bool viaFriend, CancellationToken cancellationToken)
+    {
+        var id = Uri.EscapeDataString(remoteItemId);
+        var path = viaFriend
+            ? string.Format(CultureInfo.InvariantCulture, "Jellyshare/Reshare/Subtitles/{0}/{1}", id, index)
+            : string.Format(CultureInfo.InvariantCulture, "Videos/{0}/{0}/Subtitles/{1}/Stream.{2}", id, index, extension);
+
+        using var request = NewRequest(HttpMethod.Get, friend, path, friend.AccessToken);
+        using var response = await Client().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        if (response.Content.Headers.ContentLength > MaxSubtitleBytes)
+        {
+            throw new HttpRequestException("Subtitle file too large.");
+        }
+
+        // Read with a limit: a broken or hostile server can't fill memory.
+        await using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var copy = new System.IO.MemoryStream();
+        var buffer = new byte[81920];
+        int read;
+        while ((read = await body.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            if (copy.Length + read > MaxSubtitleBytes)
+            {
+                throw new HttpRequestException("Subtitle file too large.");
+            }
+
+            copy.Write(buffer, 0, read);
+        }
+
+        return copy.ToArray();
+    }
+
+    /// <summary>
     /// Opens the original file of a friend's item, passing through Range so seeking works.
     /// The caller disposes the response.
     ///
@@ -220,6 +314,10 @@ public class FriendClient
         {
             var next = location.IsAbsoluteUri ? location : new Uri(request.RequestUri!, location);
             response.Dispose();
+            if (!Sharing.NetworkRules.IsSafeRedirect(request.RequestUri!, next))
+            {
+                throw new HttpRequestException("Their server redirected to an address Jellyshare won't fetch from: " + next.GetLeftPart(UriPartial.Authority));
+            }
 
             using var follow = new HttpRequestMessage(method, next);
             AddRange(follow, range);
@@ -288,6 +386,15 @@ public class FriendClient
         public bool AllowReshare { get; set; }
     }
 
+    private sealed class RedeemResult
+    {
+        public string? UserName { get; set; }
+
+        public string? Password { get; set; }
+
+        public string? ServerName { get; set; }
+    }
+
     private sealed class PeerStatusResult
     {
         public bool AllowReshare { get; set; }
@@ -331,6 +438,17 @@ public class RemoteItem
     [JsonPropertyName("ProviderIds")]
     public Dictionary<string, string>? ProviderIds { get; set; }
 
+    /// <summary>Gets or sets the item's streams (movies and episodes). Only separate subtitle files are used.</summary>
+    public List<RemoteStream>? MediaStreams { get; set; }
+
+    /// <summary>Separate text subtitle files Jellyshare can copy (not ones inside the video, not image subtitles).</summary>
+    public List<RemoteStream> ExternalSubtitles() =>
+        MediaStreams?.Where(s => s.IsExternal
+                && string.Equals(s.Type, "Subtitle", StringComparison.OrdinalIgnoreCase)
+                && RemoteStream.SidecarExtension(s.Codec) is not null)
+            .ToList()
+        ?? new List<RemoteStream>();
+
     public string? GetProviderId(string key)
     {
         if (ProviderIds is null)
@@ -348,6 +466,41 @@ public class RemoteItem
 
         return null;
     }
+}
+
+/// <summary>One stream of a friend's item, as their server lists it.</summary>
+public class RemoteStream
+{
+    public string? Type { get; set; }
+
+    public int Index { get; set; }
+
+    public string? Codec { get; set; }
+
+    public string? Language { get; set; }
+
+    public string? Title { get; set; }
+
+    public bool IsExternal { get; set; }
+
+    public bool IsDefault { get; set; }
+
+    public bool IsForced { get; set; }
+
+    public bool IsHearingImpaired { get; set; }
+
+    /// <summary>
+    /// The file extension for a text subtitle format Jellyshare copies as is, or null for
+    /// formats it skips (image subtitles such as .sup and .sub/.idx).
+    /// </summary>
+    public static string? SidecarExtension(string? codec) => codec?.ToLowerInvariant() switch
+    {
+        "srt" or "subrip" => "srt",
+        "ass" => "ass",
+        "ssa" => "ssa",
+        "vtt" or "webvtt" => "vtt",
+        _ => null,
+    };
 }
 
 public class FriendServerException : Exception

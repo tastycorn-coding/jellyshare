@@ -39,7 +39,7 @@ public static class SyncPlanner
             }
 
             var folderName = TitleFolderName(movie.Name, movie.ProductionYear, movie.GetProviderId("Tmdb"), null, movie.GetProviderId("Imdb"));
-            if (wanted.TryAdd(folderName, new MovieSource(movie.Id, viaFriend)))
+            if (wanted.TryAdd(folderName, new MovieSource(movie.Id, viaFriend, movie.ExternalSubtitles())))
             {
                 claimed.UnionWith(keys);
                 added++;
@@ -89,7 +89,7 @@ public static class SyncPlanner
 
             var showFolder = plan.FolderFor(seriesKeys, () => TitleFolderName(show.Name, show.ProductionYear, show.GetProviderId("Tmdb"), show.GetProviderId("Tvdb"), show.GetProviderId("Imdb")));
             var relative = Path.Combine(SeasonFolderName(episode.ParentIndexNumber.Value), EpisodeFileName(show.Name, episode) + ".strm");
-            if (!plan.TryAdd(showFolder, relative, friend, episode.Id, viaFriend))
+            if (!plan.TryAdd(showFolder, relative, friend, episode.Id, viaFriend, episode.ExternalSubtitles()))
             {
                 continue; // same file already planned (a duplicate on their own server)
             }
@@ -229,11 +229,11 @@ public static class SyncPlanner
     }
 }
 
-/// <summary>A planned movie: the friend's item id, and whether it comes from their friend.</summary>
-public sealed record MovieSource(string ItemId, bool ViaFriend);
+/// <summary>A planned movie: the friend's item id, whether it comes from their friend, and its separate subtitle files.</summary>
+public sealed record MovieSource(string ItemId, bool ViaFriend, IReadOnlyList<RemoteStream>? Subtitles = null);
 
-/// <summary>A planned episode file: which friend's item it plays, and whether it comes from their friend.</summary>
-public sealed record EpisodeSource(FriendServer Friend, string ItemId, bool ViaFriend);
+/// <summary>A planned episode file: which friend's item it plays, whether it comes from their friend, and its separate subtitle files.</summary>
+public sealed record EpisodeSource(FriendServer Friend, string ItemId, bool ViaFriend, IReadOnlyList<RemoteStream>? Subtitles = null);
 
 /// <summary>Show folder -> (path inside the show -> which friend's episode).</summary>
 public sealed class ShowPlan
@@ -257,7 +257,7 @@ public sealed class ShowPlan
         return folder;
     }
 
-    public bool TryAdd(string showFolder, string relative, FriendServer friend, string itemId, bool viaFriend = false)
+    public bool TryAdd(string showFolder, string relative, FriendServer friend, string itemId, bool viaFriend = false, IReadOnlyList<RemoteStream>? subtitles = null)
     {
         if (!Shows.TryGetValue(showFolder, out var files))
         {
@@ -265,6 +265,6 @@ public sealed class ShowPlan
             Shows[showFolder] = files;
         }
 
-        return files.TryAdd(relative, new EpisodeSource(friend, itemId, viaFriend));
+        return files.TryAdd(relative, new EpisodeSource(friend, itemId, viaFriend, subtitles));
     }
 }

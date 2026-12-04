@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -34,12 +34,18 @@ public class FriendSyncService
     /// <summary>Above this many changed folders, one full library scan beats many targeted refreshes.</summary>
     private const int TargetedRefreshLimit = 300;
 
+    /// <summary>Subtitle files fetched at the same time, across all friends.</summary>
+    private const int SubtitleDownloadsAtOnce = 8;
+
     private readonly ILibraryManager _libraryManager;
     private readonly ILibraryMonitor _libraryMonitor;
     private readonly IServerApplicationHost _appHost;
     private readonly FriendClient _friendClient;
     private readonly NewMediaVisibility _visibility;
+    private readonly OfflineFriends _offline;
+    private readonly OneCopy _oneCopy;
     private readonly StrmFiles _files;
+    private readonly SubtitleFiles _subtitles;
     private readonly ILogger<FriendSyncService> _logger;
     private readonly SemaphoreSlim _lock = new(1, 1);
 
@@ -49,6 +55,8 @@ public class FriendSyncService
         IServerApplicationHost appHost,
         FriendClient friendClient,
         NewMediaVisibility visibility,
+        OfflineFriends offline,
+        OneCopy oneCopy,
         ILogger<FriendSyncService> logger)
     {
         _libraryManager = libraryManager;
@@ -56,7 +64,10 @@ public class FriendSyncService
         _appHost = appHost;
         _friendClient = friendClient;
         _visibility = visibility;
+        _offline = offline;
+        _oneCopy = oneCopy;
         _files = new StrmFiles(logger);
+        _subtitles = new SubtitleFiles(logger);
         _logger = logger;
     }
 
@@ -185,6 +196,9 @@ public class FriendSyncService
                     changedFolders);
             }
 
+            var subtitleWork = PlanSubtitles(movieRoot, showRoot, friends, unreachable, moviePlans, showPlan, changedFolders);
+            var subtitleResult = await DownloadSubtitlesAsync(subtitleWork, friends, changedFolders, cancellationToken).ConfigureAwait(false);
+
             var results = new Dictionary<Guid, string>();
             for (var i = 0; i < friends.Count; i++)
             {
@@ -193,6 +207,11 @@ public class FriendSyncService
                     ? "Could not reach server: " + error
                     : counts[friend.Id].Describe(movieRoot is not null, showRoot is not null, catalogs[i].Reshared is not null, friend);
                 summary.Messages.Add($"{friend.Name}: {results[friend.Id]}");
+            }
+
+            if (subtitleResult is not null)
+            {
+                summary.Messages.Add(subtitleResult);
             }
 
             progress?.Report(80);
@@ -213,10 +232,33 @@ public class FriendSyncService
             });
 
             summary.Changed = changedFolders.Count > 0;
-            RefreshLibrary(changedFolders);
+
+            // A show you partly own and friends' episodes of it must be one show, not two.
+            var mergingTurnedOn = showRoot is not null && _oneCopy.EnsureSeriesMerging(showRoot);
+            if (mergingTurnedOn)
+            {
+                summary.Messages.Add("Turned on \"merge series spread across folders\" for your Shows library, so each show appears once.");
+                _libraryManager.QueueLibraryScan(); // existing shows only merge once rescanned
+            }
+            else
+            {
+                RefreshLibrary(changedFolders);
+            }
 
             // Items already in the library; new ones are handled as Jellyfin adds them.
             await _visibility.ApplyAllAsync(cancellationToken).ConfigureAwait(false);
+
+            // A sync that reached a friend marked offline means they're back; new items of offline
+            // friends get hidden; and a changed "hide offline friends" setting takes effect.
+            for (var i = 0; i < friends.Count; i++)
+            {
+                if (catalogs[i].Error is null)
+                {
+                    _offline.Report(friends[i].Id, reachable: true, now);
+                }
+            }
+
+            await _offline.ApplyAllAsync(cancellationToken).ConfigureAwait(false);
 
             progress?.Report(100);
             return summary;
@@ -325,6 +367,118 @@ public class FriendSyncService
         {
             _logger.LogInformation(ex, "Jellyshare: direct-link check with {Friend} failed", friend.Name);
         }
+    }
+
+    /// <summary>
+    /// Works out which friends' subtitle files each Jellyshare folder should hold, removes the ones
+    /// no longer wanted, and returns the ones to fetch.
+    /// </summary>
+    private List<SubtitleDownload> PlanSubtitles(
+        string? movieRoot,
+        string? showRoot,
+        List<FriendServer> friends,
+        HashSet<Guid> unreachable,
+        Dictionary<Guid, Dictionary<string, MovieSource>> moviePlans,
+        ShowPlan showPlan,
+        HashSet<string> changedFolders)
+    {
+        var work = new List<SubtitleDownload>();
+        if (movieRoot is not null)
+        {
+            foreach (var friend in friends.Where(f => !unreachable.Contains(f.Id)))
+            {
+                foreach (var (folderName, source) in moviePlans[friend.Id])
+                {
+                    var wanted = new Dictionary<string, SubtitleSource>(StringComparer.OrdinalIgnoreCase);
+                    SubtitleFiles.AddWanted(wanted, folderName + ".strm", friend, source.ItemId, source.ViaFriend, source.Subtitles);
+                    work.AddRange(_subtitles.Reconcile(Path.Combine(movieRoot, friend.Id.ToString("N"), folderName), wanted, _ => false, changedFolders));
+                }
+            }
+        }
+
+        if (showRoot is not null)
+        {
+            foreach (var showDir in Directory.EnumerateDirectories(showRoot))
+            {
+                if (!File.Exists(Path.Combine(showDir, StrmFiles.MarkerFileName)))
+                {
+                    continue;
+                }
+
+                var wanted = new Dictionary<string, SubtitleSource>(StringComparer.OrdinalIgnoreCase);
+                if (showPlan.Shows.TryGetValue(Path.GetFileName(showDir), out var files))
+                {
+                    foreach (var (relative, source) in files)
+                    {
+                        SubtitleFiles.AddWanted(wanted, relative, source.Friend, source.ItemId, source.ViaFriend, source.Subtitles);
+                    }
+                }
+
+                work.AddRange(_subtitles.Reconcile(showDir, wanted, unreachable.Contains, changedFolders));
+            }
+        }
+
+        return work;
+    }
+
+    /// <summary>
+    /// Fetches subtitle files a few at a time. One that fails is tried again next sync.
+    /// Returns a line for the sync result, or null if there was nothing to fetch.
+    /// </summary>
+    private async Task<string?> DownloadSubtitlesAsync(List<SubtitleDownload> work, List<FriendServer> friends, HashSet<string> changedFolders, CancellationToken cancellationToken)
+    {
+        if (work.Count == 0)
+        {
+            return null;
+        }
+
+        var byId = friends.ToDictionary(f => f.Id);
+        var written = new System.Collections.Concurrent.ConcurrentBag<SubtitleDownload>();
+        var failed = 0;
+        var options = new ParallelOptions { MaxDegreeOfParallelism = SubtitleDownloadsAtOnce, CancellationToken = cancellationToken };
+
+        // Record what was written even if the sync is cancelled part way, or those files would
+        // look like someone else's and never be cleaned up.
+        try
+        {
+            await Parallel.ForEachAsync(work, options, async (download, ct) =>
+            {
+                var source = download.Source;
+                try
+                {
+                    var content = await _friendClient.DownloadSubtitleAsync(
+                        byId[source.FriendId],
+                        source.ItemId,
+                        source.Stream.Index,
+                        RemoteStream.SidecarExtension(source.Stream.Codec)!,
+                        source.ViaFriend,
+                        ct).ConfigureAwait(false);
+                    SubtitleFiles.Write(download, content);
+                    written.Add(download);
+                }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException
+                    || (ex is OperationCanceledException && !ct.IsCancellationRequested))
+                {
+                    _logger.LogInformation(ex, "Jellyshare: could not fetch subtitle {File}", download.RelativePath);
+                    Interlocked.Increment(ref failed);
+                }
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            _subtitles.Record(written);
+        }
+
+        foreach (var download in written)
+        {
+            changedFolders.Add(download.Folder);
+        }
+
+        return string.Format(
+            CultureInfo.InvariantCulture,
+            "Subtitles: {0} new files{1}.",
+            written.Count,
+            failed > 0 ? string.Format(CultureInfo.InvariantCulture, ", {0} could not be fetched and will be tried again next sync", failed) : string.Empty);
     }
 
     /// <summary>
