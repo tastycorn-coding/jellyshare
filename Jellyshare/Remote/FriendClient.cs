@@ -58,9 +58,9 @@ public class FriendClient
     }
 
     /// <summary>
-    /// Lists every movie the friend's user can see.
+    /// Lists every item of one type (Movie, Series, Episode) the friend's user can see.
     /// </summary>
-    public async Task<List<RemoteItem>> GetMoviesAsync(FriendServer friend, CancellationToken cancellationToken)
+    public async Task<List<RemoteItem>> GetItemsAsync(FriendServer friend, string itemType, CancellationToken cancellationToken)
     {
         var all = new List<RemoteItem>();
         var start = 0;
@@ -68,8 +68,9 @@ public class FriendClient
         {
             var path = string.Format(
                 CultureInfo.InvariantCulture,
-                "Items?userId={0}&IncludeItemTypes=Movie&Recursive=true&Fields=ProviderIds,Path&StartIndex={1}&Limit={2}",
+                "Items?userId={0}&IncludeItemTypes={1}&Recursive=true&Fields=ProviderIds,Path&EnableImages=false&EnableUserData=false&StartIndex={2}&Limit={3}",
                 Uri.EscapeDataString(friend.RemoteUserId),
+                itemType,
                 start,
                 PageSize);
 
@@ -171,6 +172,23 @@ public class RemoteItem
     public int? ProductionYear { get; set; }
 
     public string? Path { get; set; }
+
+    /// <summary>Gets or sets "FileSystem", or "Virtual" for missing episodes the friend's server lists but doesn't have.</summary>
+    public string? LocationType { get; set; }
+
+    // Episodes only.
+    public string? SeriesId { get; set; }
+
+    public string? SeriesName { get; set; }
+
+    /// <summary>Gets or sets the season number.</summary>
+    public int? ParentIndexNumber { get; set; }
+
+    /// <summary>Gets or sets the episode number.</summary>
+    public int? IndexNumber { get; set; }
+
+    /// <summary>Gets or sets the last episode number of a multi-episode file (E01-E02).</summary>
+    public int? IndexNumberEnd { get; set; }
 
     [JsonPropertyName("ProviderIds")]
     public Dictionary<string, string>? ProviderIds { get; set; }

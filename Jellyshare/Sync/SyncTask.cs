@@ -7,7 +7,7 @@ using MediaBrowser.Model.Tasks;
 namespace Jellyfin.Plugin.Jellyshare.Sync;
 
 /// <summary>
-/// Shows up under Dashboard → Scheduled Tasks. Runs every 6 hours by default.
+/// Shows up under Dashboard → Scheduled Tasks. Runs daily at 3am by default.
 /// </summary>
 public class SyncTask : IScheduledTask
 {
@@ -31,10 +31,11 @@ public class SyncTask : IScheduledTask
 
     public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
     {
+        // Daily at 3am server time. Setup changes (adding a friend, saving folders) also queue a sync.
         yield return new TaskTriggerInfo
         {
-            Type = TaskTriggerInfoType.IntervalTrigger,
-            IntervalTicks = TimeSpan.FromHours(6).Ticks,
+            Type = TaskTriggerInfoType.DailyTrigger,
+            TimeOfDayTicks = TimeSpan.FromHours(3).Ticks,
         };
     }
 }

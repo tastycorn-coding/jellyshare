@@ -15,8 +15,12 @@
             <form id="JellyshareSettingsForm">
                 <h3>Settings</h3>
                 <div class="inputContainer">
-                    <input is="emby-input" type="text" id="LibraryPath" label="Jellyshare folder" />
-                    <div class="fieldDescription">An empty folder Jellyshare manages, e.g. C:\Media\Jellyshare. Add it to a Movies library. Don't put your own files in it.</div>
+                    <input is="emby-input" type="text" id="LibraryPath" label="Movies folder" />
+                    <div class="fieldDescription">An empty folder Jellyshare manages, e.g. C:\Media\Jellyshare\Movies. Add it to your Movies library. Don't put your own files in it. Leave blank to skip movies.</div>
+                </div>
+                <div class="inputContainer">
+                    <input is="emby-input" type="text" id="ShowsLibraryPath" label="Shows folder" />
+                    <div class="fieldDescription">A separate empty folder, e.g. C:\Media\Jellyshare\Shows. Add it to the same Shows library as your own TV folder. Friends fill in only the episodes you don't have. Leave blank to skip shows.</div>
                 </div>
                 <button is="emby-button" type="submit" class="raised button-submit block"><span>Save settings</span></button>
             </form>
@@ -44,7 +48,7 @@
             </form>
 
             <h3 style="margin-top:2em">Sync</h3>
-            <p class="fieldDescription">Runs every 6 hours automatically (change it under Scheduled Tasks).</p>
+            <p class="fieldDescription">Runs daily at 3am, and right after you add a friend or save settings. Change the schedule under Dashboard → Scheduled Tasks.</p>
             <button is="emby-button" type="button" id="SyncNow" class="raised block"><span>Sync now</span></button>
             <pre id="SyncResult" style="white-space:pre-wrap"></pre>
         </div>
@@ -97,6 +101,7 @@
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                     page.querySelector('#LibraryPath').value = config.LibraryPath || '';
+                    page.querySelector('#ShowsLibraryPath').value = config.ShowsLibraryPath || '';
                     renderFriends(config);
                     Dashboard.hideLoadingMsg();
                 });
@@ -109,7 +114,12 @@
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                     config.LibraryPath = page.querySelector('#LibraryPath').value.trim();
-                    ApiClient.updatePluginConfiguration(pluginId, config).then(Dashboard.processPluginConfigurationUpdateResult);
+                    config.ShowsLibraryPath = page.querySelector('#ShowsLibraryPath').value.trim();
+                    ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
+                        Dashboard.processPluginConfigurationUpdateResult(result);
+                        // Start importing into the (possibly new) folders right away.
+                        call('POST', 'Jellyshare/Sync/Queue');
+                    });
                 });
             });
 
@@ -125,7 +135,7 @@
                     CfAccessClientSecret: page.querySelector('#CfSecret').value
                 }).then(function () {
                     page.querySelector('#AddFriendForm').reset();
-                    Dashboard.alert('Friend added. Click "Sync now" to import their movies.');
+                    Dashboard.alert('Friend added. Importing their library now; it can take a few minutes.');
                     load();
                 }, function (err) {
                     Dashboard.hideLoadingMsg();

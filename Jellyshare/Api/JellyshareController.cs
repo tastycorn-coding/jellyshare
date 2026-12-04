@@ -8,6 +8,7 @@ using Jellyfin.Plugin.Jellyshare.Configuration;
 using Jellyfin.Plugin.Jellyshare.Remote;
 using Jellyfin.Plugin.Jellyshare.Sync;
 using MediaBrowser.Common.Api;
+using MediaBrowser.Model.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -23,12 +24,14 @@ public class JellyshareController : ControllerBase
 
     private readonly FriendClient _friendClient;
     private readonly FriendSyncService _sync;
+    private readonly ITaskManager _taskManager;
     private readonly ILogger<JellyshareController> _logger;
 
-    public JellyshareController(FriendClient friendClient, FriendSyncService sync, ILogger<JellyshareController> logger)
+    public JellyshareController(FriendClient friendClient, FriendSyncService sync, ITaskManager taskManager, ILogger<JellyshareController> logger)
     {
         _friendClient = friendClient;
         _sync = sync;
+        _taskManager = taskManager;
         _logger = logger;
     }
 
@@ -67,6 +70,9 @@ public class JellyshareController : ControllerBase
 
         plugin.Configuration.Friends.Add(friend);
         plugin.SaveConfiguration();
+
+        // Import their library right away instead of waiting for 3am.
+        _taskManager.QueueScheduledTask<SyncTask>();
         return Ok(new { friend.Id, friend.Name });
     }
 
@@ -96,12 +102,22 @@ public class JellyshareController : ControllerBase
         return NoContent();
     }
 
+    /// <summary>Runs a sync and waits for the result ("Sync now" button).</summary>
     [HttpPost("Sync")]
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult<object>> SyncNow(CancellationToken cancellationToken)
     {
         var summary = await _sync.SyncAsync(null, cancellationToken).ConfigureAwait(false);
         return Ok(new { summary.Changed, summary.Messages });
+    }
+
+    /// <summary>Starts a sync in the background (after settings are saved).</summary>
+    [HttpPost("Sync/Queue")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult QueueSync()
+    {
+        _taskManager.QueueScheduledTask<SyncTask>();
+        return NoContent();
     }
 
     /// <summary>

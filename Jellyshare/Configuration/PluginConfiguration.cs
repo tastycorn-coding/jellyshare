@@ -7,10 +7,16 @@ namespace Jellyfin.Plugin.Jellyshare.Configuration;
 public class PluginConfiguration : BasePluginConfiguration
 {
     /// <summary>
-    /// Gets or sets the folder Jellyshare writes .strm files into.
+    /// Gets or sets the folder Jellyshare writes friends' movies into (empty to skip movies).
     /// Add this folder to a Movies library. Jellyshare owns it: don't put your own files here.
     /// </summary>
     public string LibraryPath { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the folder Jellyshare writes friends' episodes into (empty to skip shows).
+    /// Add it to the same Shows library as your own TV folder, so a show you partly own appears once.
+    /// </summary>
+    public string ShowsLibraryPath { get; set; } = string.Empty;
 
     /// <summary>
     /// Gets or sets the friends, in priority order: when two friends have the same movie, the first wins.
