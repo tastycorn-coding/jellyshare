@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using Jellyfin.Plugin.Jellyshare.Configuration;
 using MediaBrowser.Controller.Entities;
@@ -48,4 +48,11 @@ public static class ReshareRules
     /// <summary>True if this user is one a friend's server logs in as (rather than someone using this server).</summary>
     public static bool IsPeerUser(Guid userId) =>
         Plugin.Instance?.Configuration.Peers.Any(p => p.UserId == userId) ?? false;
+
+    /// <summary>
+    /// True for a friend's user: one a friend's Jellyshare registered with, or one an invite
+    /// created. They only reach friends' media through the friends-of-friends rules.
+    /// </summary>
+    public static bool IsFriendUser(Guid userId) =>
+        IsPeerUser(userId) || (Plugin.Instance?.Configuration.InvitedUserIds.Contains(userId) ?? false);
 }

@@ -1,3 +1,4 @@
+﻿using System;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.Jellyshare.Sharing;
 using MediaBrowser.Model.MediaInfo;
@@ -23,6 +24,10 @@ public class PlaybackInfoFilter : IAsyncResultFilter
     {
         if (context.Result is ObjectResult { Value: PlaybackInfoResponse response })
         {
+            // A friend's user never gets a direct link minted with this server's registrations.
+            var friendUser = Guid.TryParse(context.HttpContext.User.FindFirst("Jellyfin-UserId")?.Value, out var userId)
+                && ReshareRules.IsFriendUser(userId);
+
             foreach (var source in response.MediaSources)
             {
                 if (!DirectRouter.TryParseStreamPath(source.Path, out _, out _))
@@ -30,7 +35,7 @@ public class PlaybackInfoFilter : IAsyncResultFilter
                     continue;
                 }
 
-                var direct = source.SupportsDirectPlay ? DirectRouter.GetDirectUrl(source.Path, context.HttpContext) : null;
+                var direct = source.SupportsDirectPlay && !friendUser ? DirectRouter.GetDirectUrl(source.Path, context.HttpContext) : null;
                 if (direct is not null)
                 {
                     source.Path = direct;

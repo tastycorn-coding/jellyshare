@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -82,11 +82,13 @@ public class NewMediaVisibility : IHostedService
         }
     }
 
+    private IEnumerable<Video> JellyshareItems() => JellyshareItems(_libraryManager);
+
     /// <summary>
     /// Jellyshare's movies and episodes. Queried under the Jellyshare folders when Jellyfin knows
     /// them, so a big library isn't walked item by item.
     /// </summary>
-    private IEnumerable<Video> JellyshareItems()
+    internal static IEnumerable<Video> JellyshareItems(ILibraryManager libraryManager)
     {
         var config = Plugin.Instance?.Configuration;
         var roots = new[] { config?.LibraryPath, config?.ShowsLibraryPath }
@@ -98,12 +100,12 @@ public class NewMediaVisibility : IHostedService
             return Enumerable.Empty<Video>();
         }
 
-        var folders = roots.Select(r => _libraryManager.FindByPath(r, true)).ToList();
+        var folders = roots.Select(r => libraryManager.FindByPath(r, true)).ToList();
         var query = new InternalItemsQuery { IncludeItemTypes = Kinds, Recursive = true, IsVirtualItem = false };
         if (folders.All(f => f is not null))
         {
             query.AncestorIds = folders.Select(f => f!.Id).ToArray();
-            var fast = _libraryManager.GetItemList(query).OfType<Video>().Where(v => v.IsShortcut).ToList();
+            var fast = libraryManager.GetItemList(query).OfType<Video>().Where(v => v.IsShortcut).ToList();
             if (fast.Count > 0)
             {
                 return fast;
@@ -112,7 +114,7 @@ public class NewMediaVisibility : IHostedService
             query.AncestorIds = Array.Empty<Guid>(); // folder found but not linked as an ancestor: fall back
         }
 
-        return _libraryManager.GetItemList(query)
+        return libraryManager.GetItemList(query)
             .Where(i => i.Path is not null && roots.Any(r => FriendSyncService.IsInside(i.Path, r)))
             .OfType<Video>()
             .Where(v => v.IsShortcut);

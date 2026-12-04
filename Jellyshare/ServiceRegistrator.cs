@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using Jellyfin.Plugin.Jellyshare.Api;
 using Jellyfin.Plugin.Jellyshare.Remote;
 using Jellyfin.Plugin.Jellyshare.Sharing;
@@ -14,7 +14,14 @@ public class ServiceRegistrator : IPluginServiceRegistrator
 {
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
-        serviceCollection.AddHttpClient(FriendClient.HttpClientName, c => c.Timeout = TimeSpan.FromMinutes(5));
+        // API calls: no automatic redirects (a friend's server can't point this one elsewhere), and a
+        // cap on how much one answer may hold.
+        serviceCollection.AddHttpClient(FriendClient.HttpClientName, c =>
+            {
+                c.Timeout = TimeSpan.FromMinutes(5);
+                c.MaxResponseContentBufferSize = 256 * 1024 * 1024;
+            })
+            .ConfigurePrimaryHttpMessageHandler(() => new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false });
 
         // Streams: redirects are followed by hand, without our login headers (friends of friends).
         serviceCollection.AddHttpClient(FriendClient.StreamClientName, c => c.Timeout = TimeSpan.FromMinutes(5))
@@ -25,6 +32,10 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<DirectLinkTracker>();
         serviceCollection.AddSingleton<NewMediaVisibility>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<NewMediaVisibility>());
+        serviceCollection.AddSingleton<OfflineFriends>();
+        serviceCollection.AddSingleton<OneCopy>();
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<OneCopy>());
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<OfflineFriends>());
         serviceCollection.Configure<MvcOptions>(options =>
         {
             options.Filters.Add<PlaybackInfoFilter>();

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.Jellyshare.Remote;
@@ -46,16 +46,25 @@ public class DirectStreamRedirectFilter : IAsyncActionFilter
         return next();
     }
 
+    /// <summary>Route values that name the item a request is about, across Jellyfin's controllers.</summary>
+    private static readonly string[] ItemRouteKeys = { "itemId", "routeItemId", "id" };
+
     private IActionResult? GetResult(ActionExecutingContext context)
     {
         var values = context.RouteData.Values;
-        if (!string.Equals(values["controller"] as string, "Videos", StringComparison.OrdinalIgnoreCase))
+        var isStaticStreamRoute = string.Equals(values["controller"] as string, "Videos", StringComparison.OrdinalIgnoreCase)
+            && values["action"] is "GetVideoStream" or "GetVideoStreamByContainer";
+
+        // Friends' users: everything about friends' media is refused (playback info, converting,
+        // HLS, subtitles, details), except the original-file route below, which follows the
+        // friends-of-friends rules. Sharing a library that holds Jellyshare's folders must not
+        // pass friends' media on behind the owner's back.
+        if (!isStaticStreamRoute && IsFriendUserAskingForJellyshareItem(context))
         {
-            return null;
+            return new StatusCodeResult(StatusCodes.Status403Forbidden);
         }
 
-        var action = values["action"] as string;
-        if (action != "GetVideoStream" && action != "GetVideoStreamByContainer")
+        if (!isStaticStreamRoute)
         {
             return null;
         }
@@ -75,7 +84,7 @@ public class DirectStreamRedirectFilter : IAsyncActionFilter
         }
 
         // A friend's server fetching an item we got from our friend: redirect to the owner, or refuse.
-        if (ReshareRules.IsPeerUser(userId))
+        if (ReshareRules.IsFriendUser(userId))
         {
             if (ReshareRules.PeerSharingFriendsLibraries(userId) is null || !ReshareRules.TryGetReshareOrigin(video, out var origin))
             {
@@ -100,5 +109,27 @@ public class DirectStreamRedirectFilter : IAsyncActionFilter
 
         var friend = Plugin.Instance?.Configuration.Friends.FirstOrDefault(f => f.Id == friendId && f.Enabled);
         return friend is null ? null : new FriendStreamResult(_proxy, friend, remoteItemId);
+    }
+
+    private bool IsFriendUserAskingForJellyshareItem(ActionExecutingContext context)
+    {
+        if (!Guid.TryParse(context.HttpContext.User.FindFirst("Jellyfin-UserId")?.Value, out var userId)
+            || !ReshareRules.IsFriendUser(userId))
+        {
+            return false;
+        }
+
+        foreach (var key in ItemRouteKeys)
+        {
+            if (context.RouteData.Values[key] is string raw
+                && Guid.TryParse(raw, out var id)
+                && _libraryManager.GetItemById(id) is Video { IsShortcut: true } video
+                && DirectRouter.TryParseStreamPath(video.ShortcutPath, out _, out _))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

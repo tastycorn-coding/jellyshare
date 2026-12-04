@@ -10,8 +10,8 @@ Set-Location $PSScriptRoot
 dotnet build Jellyshare\Jellyshare.csproj -c Release
 if ($LASTEXITCODE -ne 0) { throw "Build failed" }
 
-$target = Join-Path $PluginsDir "Jellyshare_0.1.0.0"
+$target = Join-Path $PluginsDir "Jellyshare"
 New-Item -ItemType Directory -Force -Path $target | Out-Null
-Copy-Item "Jellyshare\bin\Release\net9.0\Jellyfin.Plugin.Jellyshare.dll" $target -Force
+Copy-Item "Jellyshare\bin\Release\net10.0\Jellyfin.Plugin.Jellyshare.dll" $target -Force
 
 Write-Host "Installed to $target. Restart Jellyfin to load the plugin."

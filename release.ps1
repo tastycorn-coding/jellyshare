@@ -9,7 +9,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Version,
     [string]$Changelog = "",
     [string]$Repo = "tastycorn-coding/jellyshare",
-    [string]$TargetAbi = "10.11.0.0"
+    [string]$TargetAbi = "12.4.0.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,7 +36,7 @@ $timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 $stage = Join-Path $env:TEMP "jellyshare-release-$Version"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory $stage | Out-Null
-Copy-Item "Jellyshare\bin\Release\net9.0\Jellyfin.Plugin.Jellyshare.dll" $stage
+Copy-Item "Jellyshare\bin\Release\net10.0\Jellyfin.Plugin.Jellyshare.dll" $stage
 
 $meta = [ordered]@{
     category    = "General"

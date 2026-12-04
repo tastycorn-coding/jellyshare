@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -71,6 +71,8 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             c.ShowsLibraryPath = incoming.ShowsLibraryPath ?? string.Empty;
             c.SendAppsDirect = incoming.SendAppsDirect;
             c.RelayOnlyApps = incoming.RelayOnlyApps ?? string.Empty;
+            c.HideOfflineFriends = incoming.HideOfflineFriends;
+            c.PublicUrl = (incoming.PublicUrl ?? string.Empty).Trim().TrimEnd('/');
             c.AllowDirectLinks = incoming.AllowDirectLinks;
             c.LinkIdleMinutes = Math.Max(5, incoming.LinkIdleMinutes);
             c.LinkMaxHours = Math.Max(1, incoming.LinkMaxHours);
