@@ -1,0 +1,191 @@
+using System;
+using System.ComponentModel.DataAnnotations;
+using System.Linq;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Plugin.Jellyshare.Configuration;
+using Jellyfin.Plugin.Jellyshare.Remote;
+using Jellyfin.Plugin.Jellyshare.Sync;
+using MediaBrowser.Common.Api;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.Jellyshare.Api;
+
+[ApiController]
+[Route("Jellyshare")]
+public class JellyshareController : ControllerBase
+{
+    private static readonly string[] PassThroughHeaders = { "Content-Range", "Accept-Ranges", "ETag", "Last-Modified" };
+
+    private readonly FriendClient _friendClient;
+    private readonly FriendSyncService _sync;
+    private readonly ILogger<JellyshareController> _logger;
+
+    public JellyshareController(FriendClient friendClient, FriendSyncService sync, ILogger<JellyshareController> logger)
+    {
+        _friendClient = friendClient;
+        _sync = sync;
+        _logger = logger;
+    }
+
+    /// <summary>Adds a friend by logging in to their server. The password is used once and not stored.</summary>
+    [HttpPost("Friends")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public async Task<ActionResult<object>> AddFriend([FromBody] AddFriendRequest body, CancellationToken cancellationToken)
+    {
+        var plugin = Plugin.Instance!;
+        if (!Uri.TryCreate(body.Url?.Trim(), UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+        {
+            return BadRequest("Enter the friend's server address, starting with https://");
+        }
+
+        var friend = new FriendServer
+        {
+            Name = string.IsNullOrWhiteSpace(body.Name) ? uri.Host : body.Name.Trim(),
+            Url = uri.ToString().TrimEnd('/'),
+            Username = body.Username?.Trim() ?? string.Empty,
+            CfAccessClientId = body.CfAccessClientId?.Trim() ?? string.Empty,
+            CfAccessClientSecret = body.CfAccessClientSecret?.Trim() ?? string.Empty,
+        };
+
+        try
+        {
+            await _friendClient.LoginAsync(friend, body.Password ?? string.Empty, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FriendServerException ex)
+        {
+            return BadRequest(ex.Message);
+        }
+        catch (HttpRequestException ex)
+        {
+            return BadRequest("Could not reach that address: " + ex.Message);
+        }
+
+        plugin.Configuration.Friends.Add(friend);
+        plugin.SaveConfiguration();
+        return Ok(new { friend.Id, friend.Name });
+    }
+
+    [HttpDelete("Friends/{id}")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult RemoveFriend([FromRoute] Guid id)
+    {
+        var plugin = Plugin.Instance!;
+        plugin.Configuration.Friends.RemoveAll(f => f.Id == id);
+        plugin.SaveConfiguration();
+        return NoContent();
+    }
+
+    /// <summary>Moves a friend up in priority (earlier friends win duplicates).</summary>
+    [HttpPost("Friends/{id}/MoveUp")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult MoveUp([FromRoute] Guid id)
+    {
+        var friends = Plugin.Instance!.Configuration.Friends;
+        var i = friends.FindIndex(f => f.Id == id);
+        if (i > 0)
+        {
+            (friends[i - 1], friends[i]) = (friends[i], friends[i - 1]);
+            Plugin.Instance.SaveConfiguration();
+        }
+
+        return NoContent();
+    }
+
+    [HttpPost("Sync")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public async Task<ActionResult<object>> SyncNow(CancellationToken cancellationToken)
+    {
+        var summary = await _sync.SyncAsync(null, cancellationToken).ConfigureAwait(false);
+        return Ok(new { summary.Changed, summary.Messages });
+    }
+
+    /// <summary>
+    /// Streams a friend's movie through this server. Anonymous because Jellyfin and players fetch
+    /// .strm addresses without a login; the signature limits it to items Jellyshare wrote.
+    /// </summary>
+    [HttpGet("Stream/{friendId}/{itemId}")]
+    [HttpHead("Stream/{friendId}/{itemId}")]
+    [AllowAnonymous]
+    public async Task Stream([FromRoute] Guid friendId, [FromRoute] string itemId, [FromQuery] string? sig, CancellationToken cancellationToken)
+    {
+        var config = Plugin.Instance!.Configuration;
+        var friend = config.Friends.FirstOrDefault(f => f.Id == friendId && f.Enabled);
+        if (friend is null || !StreamSigner.Verify(config.SigningSecret, friendId, itemId, sig))
+        {
+            Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        var method = HttpMethods.IsHead(Request.Method) ? HttpMethod.Head : HttpMethod.Get;
+        HttpResponseMessage upstream;
+        try
+        {
+            upstream = await _friendClient.OpenStreamAsync(friend, itemId, method, Request.Headers.Range.ToString(), cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogWarning(ex, "Jellyshare: {Friend} is unreachable", friend.Name);
+            Response.StatusCode = StatusCodes.Status502BadGateway;
+            return;
+        }
+
+        using (upstream)
+        {
+            Response.StatusCode = (int)upstream.StatusCode;
+            foreach (var name in PassThroughHeaders)
+            {
+                if (upstream.Headers.TryGetValues(name, out var values) || upstream.Content.Headers.TryGetValues(name, out values))
+                {
+                    Response.Headers[name] = values.ToArray();
+                }
+            }
+
+            if (upstream.Content.Headers.ContentType is not null)
+            {
+                Response.ContentType = upstream.Content.Headers.ContentType.ToString();
+            }
+
+            if (upstream.Content.Headers.ContentLength is long length)
+            {
+                Response.ContentLength = length;
+            }
+
+            if (method == HttpMethod.Head || !upstream.IsSuccessStatusCode)
+            {
+                return;
+            }
+
+            await using var body = await upstream.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await body.CopyToAsync(Response.Body, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Player stopped or seeked; normal.
+            }
+        }
+    }
+}
+
+public class AddFriendRequest
+{
+    public string? Name { get; set; }
+
+    [Required]
+    public string? Url { get; set; }
+
+    [Required]
+    public string? Username { get; set; }
+
+    public string? Password { get; set; }
+
+    public string? CfAccessClientId { get; set; }
+
+    public string? CfAccessClientSecret { get; set; }
+}

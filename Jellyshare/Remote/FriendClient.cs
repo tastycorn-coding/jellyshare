@@ -1,0 +1,203 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Net.Http;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Plugin.Jellyshare.Configuration;
+
+namespace Jellyfin.Plugin.Jellyshare.Remote;
+
+/// <summary>
+/// Talks to a friend's Jellyfin server over its normal HTTP API.
+/// </summary>
+public class FriendClient
+{
+    public const string HttpClientName = "Jellyshare";
+
+    private const string ClientVersion = "0.1.0";
+    private const int PageSize = 500;
+
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+
+    private readonly IHttpClientFactory _httpClientFactory;
+
+    public FriendClient(IHttpClientFactory httpClientFactory)
+    {
+        _httpClientFactory = httpClientFactory;
+    }
+
+    /// <summary>
+    /// Logs in to a friend's server as the restricted user they made for you.
+    /// Fills in <see cref="FriendServer.AccessToken"/> and <see cref="FriendServer.RemoteUserId"/>.
+    /// </summary>
+    public async Task LoginAsync(FriendServer friend, string password, CancellationToken cancellationToken)
+    {
+        using var request = NewRequest(HttpMethod.Post, friend, "Users/AuthenticateByName", token: null);
+        request.Content = JsonContent.Create(new { Username = friend.Username, Pw = password });
+
+        using var response = await Client().SendAsync(request, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new FriendServerException(response.StatusCode == System.Net.HttpStatusCode.Unauthorized
+                ? "The friend's server rejected that username or password."
+                : $"The friend's server answered {(int)response.StatusCode} {response.ReasonPhrase}.");
+        }
+
+        var auth = await response.Content.ReadFromJsonAsync<AuthResult>(JsonOptions, cancellationToken).ConfigureAwait(false);
+        if (auth?.AccessToken is null || auth.User?.Id is null)
+        {
+            throw new FriendServerException("The friend's server sent an unexpected login response.");
+        }
+
+        friend.AccessToken = auth.AccessToken;
+        friend.RemoteUserId = auth.User.Id;
+    }
+
+    /// <summary>
+    /// Lists every movie the friend's user can see.
+    /// </summary>
+    public async Task<List<RemoteItem>> GetMoviesAsync(FriendServer friend, CancellationToken cancellationToken)
+    {
+        var all = new List<RemoteItem>();
+        var start = 0;
+        while (true)
+        {
+            var path = string.Format(
+                CultureInfo.InvariantCulture,
+                "Items?userId={0}&IncludeItemTypes=Movie&Recursive=true&Fields=ProviderIds,Path&StartIndex={1}&Limit={2}",
+                Uri.EscapeDataString(friend.RemoteUserId),
+                start,
+                PageSize);
+
+            using var request = NewRequest(HttpMethod.Get, friend, path, friend.AccessToken);
+            using var response = await Client().SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            {
+                throw new FriendServerException("Login expired or was revoked. Remove and re-add this friend.");
+            }
+
+            response.EnsureSuccessStatusCode();
+            var page = await response.Content.ReadFromJsonAsync<ItemsResult>(JsonOptions, cancellationToken).ConfigureAwait(false);
+            if (page?.Items is null || page.Items.Count == 0)
+            {
+                break;
+            }
+
+            all.AddRange(page.Items);
+            start += page.Items.Count;
+            if (start >= page.TotalRecordCount)
+            {
+                break;
+            }
+        }
+
+        return all;
+    }
+
+    /// <summary>
+    /// Opens the original file of a friend's item, passing through Range so seeking works.
+    /// The caller disposes the response.
+    /// </summary>
+    public Task<HttpResponseMessage> OpenStreamAsync(FriendServer friend, string remoteItemId, HttpMethod method, string? range, CancellationToken cancellationToken)
+    {
+        var path = string.Format(
+            CultureInfo.InvariantCulture,
+            "Videos/{0}/stream?static=true&mediaSourceId={0}",
+            Uri.EscapeDataString(remoteItemId));
+
+        var request = NewRequest(method, friend, path, friend.AccessToken);
+        if (!string.IsNullOrEmpty(range))
+        {
+            request.Headers.TryAddWithoutValidation("Range", range);
+        }
+
+        return Client().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+    }
+
+    private HttpClient Client() => _httpClientFactory.CreateClient(HttpClientName);
+
+    private static HttpRequestMessage NewRequest(HttpMethod method, FriendServer friend, string path, string? token)
+    {
+        var request = new HttpRequestMessage(method, friend.Url.TrimEnd('/') + "/" + path);
+
+        var auth = $"MediaBrowser Client=\"Jellyshare\", Device=\"Jellyshare plugin\", DeviceId=\"jellyshare-{friend.Id:N}\", Version=\"{ClientVersion}\"";
+        if (!string.IsNullOrEmpty(token))
+        {
+            auth += $", Token=\"{token}\"";
+        }
+
+        request.Headers.TryAddWithoutValidation("Authorization", auth);
+
+        // Optional Cloudflare Access service token, for tunnels protected by Access.
+        if (!string.IsNullOrEmpty(friend.CfAccessClientId))
+        {
+            request.Headers.TryAddWithoutValidation("CF-Access-Client-Id", friend.CfAccessClientId);
+            request.Headers.TryAddWithoutValidation("CF-Access-Client-Secret", friend.CfAccessClientSecret);
+        }
+
+        return request;
+    }
+
+    private sealed class AuthResult
+    {
+        public string? AccessToken { get; set; }
+
+        public AuthUser? User { get; set; }
+    }
+
+    private sealed class AuthUser
+    {
+        public string? Id { get; set; }
+    }
+
+    private sealed class ItemsResult
+    {
+        public List<RemoteItem>? Items { get; set; }
+
+        public int TotalRecordCount { get; set; }
+    }
+}
+
+public class RemoteItem
+{
+    public string Id { get; set; } = string.Empty;
+
+    public string Name { get; set; } = string.Empty;
+
+    public int? ProductionYear { get; set; }
+
+    public string? Path { get; set; }
+
+    [JsonPropertyName("ProviderIds")]
+    public Dictionary<string, string>? ProviderIds { get; set; }
+
+    public string? GetProviderId(string key)
+    {
+        if (ProviderIds is null)
+        {
+            return null;
+        }
+
+        foreach (var pair in ProviderIds)
+        {
+            if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(pair.Value))
+            {
+                return pair.Value;
+            }
+        }
+
+        return null;
+    }
+}
+
+public class FriendServerException : Exception
+{
+    public FriendServerException(string message)
+        : base(message)
+    {
+    }
+}
