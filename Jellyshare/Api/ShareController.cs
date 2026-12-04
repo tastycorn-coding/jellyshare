@@ -3,12 +3,14 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Threading.Tasks;
 using Jellyfin.Data;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.Jellyshare.Configuration;
 using Jellyfin.Plugin.Jellyshare.Remote;
 using Jellyfin.Plugin.Jellyshare.Sharing;
+using Jellyfin.Plugin.Jellyshare.Sync;
 using MediaBrowser.Common.Api;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
@@ -32,13 +34,15 @@ public class ShareController : ControllerBase
     private readonly ILibraryManager _libraryManager;
     private readonly IUserManager _userManager;
     private readonly DirectLinkTracker _tracker;
+    private readonly FriendSubtitles _subtitles;
     private readonly ILogger<ShareController> _logger;
 
-    public ShareController(ILibraryManager libraryManager, IUserManager userManager, DirectLinkTracker tracker, ILogger<ShareController> logger)
+    public ShareController(ILibraryManager libraryManager, IUserManager userManager, DirectLinkTracker tracker, FriendSubtitles subtitles, ILogger<ShareController> logger)
     {
         _libraryManager = libraryManager;
         _userManager = userManager;
         _tracker = tracker;
+        _subtitles = subtitles;
         _logger = logger;
     }
 
@@ -201,13 +205,13 @@ public class ShareController : ControllerBase
     }
 
     /// <summary>
-    /// Friends of friends: one of the owner's separate subtitle files, from the copy this server
-    /// keeps next to its .strm. Same access as <see cref="ResharedItems"/>; subtitles are small,
-    /// so unlike video they are served from here.
+    /// Friends of friends: one of the owner's separate subtitles, fetched from the owner when asked
+    /// for. Same access as <see cref="ResharedItems"/>; subtitles are small, so unlike video they
+    /// pass through here.
     /// </summary>
     [HttpGet("Reshare/Subtitles/{itemId}/{index}")]
     [Authorize]
-    public ActionResult ResharedSubtitle([FromRoute] Guid itemId, [FromRoute] int index)
+    public async Task<IActionResult> ResharedSubtitle([FromRoute] Guid itemId, [FromRoute] int index, [FromQuery] string? format)
     {
         if (!Guid.TryParse(User.FindFirst("Jellyfin-UserId")?.Value, out var userId)
             || ReshareRules.PeerSharingFriendsLibraries(userId) is null)
@@ -220,16 +224,9 @@ public class ShareController : ControllerBase
             return NotFound();
         }
 
-        var stream = ExternalSubtitles(item).FirstOrDefault(s => s.Index == index);
-        var folder = Path.GetDirectoryName(item.Path);
-        if (stream?.Path is null || folder is null
-            || !string.Equals(Path.GetDirectoryName(Path.GetFullPath(stream.Path)), Path.GetFullPath(folder), StringComparison.OrdinalIgnoreCase)
-            || !System.IO.File.Exists(stream.Path))
-        {
-            return NotFound();
-        }
-
-        return PhysicalFile(stream.Path, "text/plain; charset=utf-8");
+        // Older Jellyshare asks without a format: the subtitle's own.
+        format ??= StrmSubtitles.Read(item.ShortcutPath).FirstOrDefault(s => s.Index == index)?.Codec ?? "srt";
+        return await _subtitles.ServeAsync(item, index, format, HttpContext.RequestAborted).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -322,27 +319,8 @@ public class ShareController : ControllerBase
         ParentIndexNumber = item.ParentIndexNumber,
         IndexNumber = item.IndexNumber,
         IndexNumberEnd = (item as Episode)?.IndexNumberEnd,
-        MediaStreams = item is Video video
-            ? ExternalSubtitles(video).Select(s => new RemoteStream
-            {
-                Type = "Subtitle",
-                Index = s.Index,
-                Codec = s.Codec,
-                Language = s.Language,
-                Title = s.Title,
-                IsExternal = true,
-                IsDefault = s.IsDefault,
-                IsForced = s.IsForced,
-                IsHearingImpaired = s.IsHearingImpaired,
-            }).ToList()
-            : null,
+        MediaStreams = item is Video video ? StrmSubtitles.Read(video.ShortcutPath) : null,
     };
-
-    /// <summary>A Jellyshare item's separate text subtitle files, as Jellyfin found them next to its .strm.</summary>
-    private static IEnumerable<MediaBrowser.Model.Entities.MediaStream> ExternalSubtitles(Video video) =>
-        video.GetMediaStreams().Where(s => s.IsExternal
-            && s.Type == MediaBrowser.Model.Entities.MediaStreamType.Subtitle
-            && RemoteStream.SidecarExtension(s.Codec) is not null);
 }
 
 public class RegisterRequest

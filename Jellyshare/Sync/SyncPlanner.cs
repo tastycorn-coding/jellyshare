@@ -209,17 +209,19 @@ public static class SyncPlanner
 
     /// <summary>
     /// The loopback address a .strm holds. Friend-of-a-friend items carry via=1, so this server
-    /// never passes them on again.
+    /// never passes them on again. The friend's separate subtitle files are listed in it too
+    /// (subs=...), so one file holds the video and its subtitles; see <see cref="StrmSubtitles"/>.
     /// </summary>
-    public static string StrmUrl(string streamBase, FriendServer friend, string remoteItemId, string signingSecret, bool viaFriend = false) =>
+    public static string StrmUrl(string streamBase, FriendServer friend, string remoteItemId, string signingSecret, bool viaFriend = false, IEnumerable<RemoteStream>? subtitles = null) =>
         string.Format(
             CultureInfo.InvariantCulture,
-            "{0}/Jellyshare/Stream/{1:N}/{2}?sig={3}{4}",
+            "{0}/Jellyshare/Stream/{1:N}/{2}?sig={3}{4}{5}",
             streamBase,
             friend.Id,
             Uri.EscapeDataString(remoteItemId),
             StreamSigner.Sign(signingSecret, friend.Id, remoteItemId),
-            viaFriend ? "&" + Sharing.ReshareRules.ViaFriendFlag : string.Empty);
+            viaFriend ? "&" + Sharing.ReshareRules.ViaFriendFlag : string.Empty,
+            StrmSubtitles.QueryPart(subtitles));
 
     public static string SafeName(string? name)
     {
@@ -229,10 +231,10 @@ public static class SyncPlanner
     }
 }
 
-/// <summary>A planned movie: the friend's item id, whether it comes from their friend, and its separate subtitle files.</summary>
+/// <summary>A planned movie: the friend's item id, whether it comes from their friend, and its separate subtitles.</summary>
 public sealed record MovieSource(string ItemId, bool ViaFriend, IReadOnlyList<RemoteStream>? Subtitles = null);
 
-/// <summary>A planned episode file: which friend's item it plays, whether it comes from their friend, and its separate subtitle files.</summary>
+/// <summary>A planned episode file: which friend's item it plays, whether it comes from their friend, and its separate subtitles.</summary>
 public sealed record EpisodeSource(FriendServer Friend, string ItemId, bool ViaFriend, IReadOnlyList<RemoteStream>? Subtitles = null);
 
 /// <summary>Show folder -> (path inside the show -> which friend's episode).</summary>

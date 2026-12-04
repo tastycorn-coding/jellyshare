@@ -28,6 +28,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
             .ConfigurePrimaryHttpMessageHandler(() => new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false });
         serviceCollection.AddSingleton<FriendClient>();
         serviceCollection.AddSingleton<FriendStreamProxy>();
+        serviceCollection.AddSingleton<FriendSubtitles>();
         serviceCollection.AddSingleton<FriendSyncService>();
         serviceCollection.AddSingleton<DirectLinkTracker>();
         serviceCollection.AddSingleton<NewMediaVisibility>();
@@ -40,6 +41,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         {
             options.Filters.Add<PlaybackInfoFilter>();
             options.Filters.Add<DirectStreamRedirectFilter>();
+            options.Filters.Add<SubtitleFilter>();
         });
     }
 }

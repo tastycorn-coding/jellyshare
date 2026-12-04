@@ -27,10 +27,12 @@ Targets Jellyfin 12.4 (.NET 10). Friends' servers can run older Jellyfin version
    - When video does relay, the plugin streams the friend's file to the app itself (in 1 MB chunks) instead of Jellyfin fetching it from the plugin over a local connection first.
    - Falls back to relaying through your server when the friend doesn't run Jellyshare, their tunnel uses Cloudflare Access (apps can't send its headers), the video has to be converted for the app, or the app is listed under "Apps that always relay".
 
-7. **Subtitles**: subtitles inside the video file come with it. Separate subtitle files on the friend's server (`.srt`, `.ass`, `.ssa`, `.vtt`) are copied next to the `.strm` during sync, named the way Jellyfin expects (`Movie.eng.forced.srt`), so every app lists them as usual. They are served by your own server, whether the video comes directly from the friend or relays.
-   - Each Jellyshare folder keeps a hidden list (`.jellyshare-subtitles`) of the subtitle files Jellyshare wrote. Only those are replaced or deleted. Subtitles you or a subtitle plugin save next to a `.strm` are never touched.
-   - A file is downloaded once and kept until the friend's copy is removed or another copy takes its place. One that fails to download is tried again next sync.
-   - For friends of friends, the friend in the middle serves the copy they keep. Subtitle files are small, so this is the one thing that passes through them.
+7. **Subtitles**: subtitles inside the video file come with it. Separate subtitle files on the friend's server (`.srt`, `.ass`, `.ssa`, `.vtt`) are listed inside each movie's or episode's `.strm`, so one file holds both the video link and its subtitles. Nothing is downloaded ahead.
+   - When you start playing, they appear in the app's subtitle menu with their language, title and forced/SDH flags. Picking one makes your server fetch it from the friend right then, converted by the friend's Jellyfin to a format the app takes (WebVTT for most). It's kept in memory for 30 minutes, never saved to disk.
+   - This works whether the video comes directly from the friend or relays through your server.
+   - **Burning in** (when an app can't show subtitles itself and asks Jellyfin to draw them onto the video) doesn't work for these subtitles. Subtitles inside the video file can still be burned in.
+   - For friends of friends, the friend in the middle fetches the subtitle from the owner when asked. Subtitles are small, so this is the one thing that passes through them.
+   - Subtitle files that Jellyshare 0.2.x downloaded next to `.strm` files are removed on the first sync after updating. Subtitles you or a subtitle plugin saved there are never touched.
 
 8. **Recently Added**: each friend has a "Keep out of Recently Added" checkbox. Jellyfin fills "Recently Added" by date added, so Jellyshare sets that friend's movies, shows, seasons and episodes to a date added of 1 January 2000. They still appear everywhere else, but sort last when a library is sorted by date added. Unticking restores the date Jellyshare created each file. New items are handled as Jellyfin adds them, and every sync rechecks existing ones.
 
@@ -117,9 +119,9 @@ When relaying video, your server follows a friend's redirects only to their own 
 
 - **Episode numbering**: if you and a friend number a show differently (aired vs DVD order, or absolute numbering for anime), episodes may not line up, giving gaps or doubles. The episode's own IDs catch some of these.
 - **One show, not two**: Jellyfin merges a show across folders by its TVDB id (or IMDb id if it has no TVDB id). If your copy of a show and the friend's end up with different ids, it can still appear twice; fixing the show's metadata in Jellyfin (Identify) joins them.
-- **Large libraries**: every sync fetches the friend's full list, including each movie's and episode's streams (to find subtitle files). Fine for thousands of episodes; a changes-only sync would help for very large libraries.
+- **Large libraries**: every sync fetches the friend's full list, including each movie's and episode's streams (to list subtitle files). Fine for thousands of episodes; a changes-only sync would help for very large libraries.
 
-- **Image subtitles**: separate `.sup` and `.sub`/`.idx` files are not copied. Image subtitles inside the video file work.
+- **Image subtitles**: separate `.sup` and `.sub`/`.idx` files are not offered. Image subtitles inside the video file work.
 - **Direct links and apps**: not yet tested with each Jellyfin app. An app that doesn't follow redirects can be listed under "Apps that always relay".
 
 ## Tests

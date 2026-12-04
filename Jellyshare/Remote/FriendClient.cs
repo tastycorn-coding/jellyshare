@@ -225,15 +225,16 @@ public class FriendClient
     }
 
     /// <summary>
-    /// Downloads one of a friend's separate subtitle files, in its own format.
-    /// For a friend-of-a-friend item, the friend serves the copy they keep of the owner's file.
+    /// Fetches one of a friend's separate subtitle files when someone picks it, in the format the
+    /// app wants (the friend's Jellyfin converts). For a friend-of-a-friend item, the friend
+    /// fetches it from the owner in turn.
     /// </summary>
-    public async Task<byte[]> DownloadSubtitleAsync(FriendServer friend, string remoteItemId, int index, string extension, bool viaFriend, CancellationToken cancellationToken)
+    public async Task<byte[]> FetchSubtitleAsync(FriendServer friend, string remoteItemId, int index, string format, bool viaFriend, CancellationToken cancellationToken)
     {
         var id = Uri.EscapeDataString(remoteItemId);
         var path = viaFriend
-            ? string.Format(CultureInfo.InvariantCulture, "Jellyshare/Reshare/Subtitles/{0}/{1}", id, index)
-            : string.Format(CultureInfo.InvariantCulture, "Videos/{0}/{0}/Subtitles/{1}/Stream.{2}", id, index, extension);
+            ? string.Format(CultureInfo.InvariantCulture, "Jellyshare/Reshare/Subtitles/{0}/{1}?format={2}", id, index, Uri.EscapeDataString(format))
+            : string.Format(CultureInfo.InvariantCulture, "Videos/{0}/{0}/Subtitles/{1}/Stream.{2}", id, index, Uri.EscapeDataString(format));
 
         using var request = NewRequest(HttpMethod.Get, friend, path, friend.AccessToken);
         using var response = await Client().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
