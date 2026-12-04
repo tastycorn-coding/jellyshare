@@ -21,22 +21,29 @@ namespace Jellyfin.Plugin.Jellyshare.Api;
 [Route("Jellyshare")]
 public class JellyshareController : ControllerBase
 {
-    private static readonly string[] PassThroughHeaders = { "Content-Range", "Accept-Ranges", "ETag", "Last-Modified" };
-
     private readonly FriendClient _friendClient;
     private readonly FriendSyncService _sync;
     private readonly ITaskManager _taskManager;
     private readonly IServerApplicationHost _appHost;
     private readonly NewMediaVisibility _visibility;
+    private readonly FriendStreamProxy _proxy;
     private readonly ILogger<JellyshareController> _logger;
 
-    public JellyshareController(FriendClient friendClient, FriendSyncService sync, ITaskManager taskManager, IServerApplicationHost appHost, NewMediaVisibility visibility, ILogger<JellyshareController> logger)
+    public JellyshareController(
+        FriendClient friendClient,
+        FriendSyncService sync,
+        ITaskManager taskManager,
+        IServerApplicationHost appHost,
+        NewMediaVisibility visibility,
+        FriendStreamProxy proxy,
+        ILogger<JellyshareController> logger)
     {
         _friendClient = friendClient;
         _sync = sync;
         _taskManager = taskManager;
         _appHost = appHost;
         _visibility = visibility;
+        _proxy = proxy;
         _logger = logger;
     }
 
@@ -115,7 +122,7 @@ public class JellyshareController : ControllerBase
 
         friend.HideFromNew = hide;
         plugin.SaveConfiguration();
-        var changed = await _visibility.ApplyAsync(friend, cancellationToken).ConfigureAwait(false);
+        var changed = await _visibility.ApplyAllAsync(cancellationToken).ConfigureAwait(false);
         return Ok(new { Changed = changed });
     }
 
@@ -157,7 +164,8 @@ public class JellyshareController : ControllerBase
     /// Fetches a friend's movie for this server. The .strm files point here at the loopback address.
     /// Anonymous because Jellyfin reads .strm addresses without a login. Only requests made on this
     /// machine are served, and the signature limits a link to the item Jellyshare wrote it for.
-    /// Apps never call this: they stream /Videos/{id}/stream, which Jellyfin relays from here.
+    /// Apps don't call this: their stream requests are redirected or relayed by DirectStreamRedirectFilter.
+    /// Jellyfin itself still uses it for reading file details and for converting video.
     /// </summary>
     [HttpGet("Stream/{friendId}/{itemId}")]
     [HttpHead("Stream/{friendId}/{itemId}")]
@@ -172,55 +180,7 @@ public class JellyshareController : ControllerBase
             return;
         }
 
-        var method = HttpMethods.IsHead(Request.Method) ? HttpMethod.Head : HttpMethod.Get;
-        HttpResponseMessage upstream;
-        try
-        {
-            upstream = await _friendClient.OpenStreamAsync(friend, itemId, method, Request.Headers.Range.ToString(), cancellationToken).ConfigureAwait(false);
-        }
-        catch (HttpRequestException ex)
-        {
-            _logger.LogWarning(ex, "Jellyshare: {Friend} is unreachable", friend.Name);
-            Response.StatusCode = StatusCodes.Status502BadGateway;
-            return;
-        }
-
-        using (upstream)
-        {
-            Response.StatusCode = (int)upstream.StatusCode;
-            foreach (var name in PassThroughHeaders)
-            {
-                if (upstream.Headers.TryGetValues(name, out var values) || upstream.Content.Headers.TryGetValues(name, out values))
-                {
-                    Response.Headers[name] = values.ToArray();
-                }
-            }
-
-            if (upstream.Content.Headers.ContentType is not null)
-            {
-                Response.ContentType = upstream.Content.Headers.ContentType.ToString();
-            }
-
-            if (upstream.Content.Headers.ContentLength is long length)
-            {
-                Response.ContentLength = length;
-            }
-
-            if (method == HttpMethod.Head || !upstream.IsSuccessStatusCode)
-            {
-                return;
-            }
-
-            await using var body = await upstream.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                await body.CopyToAsync(Response.Body, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // Player stopped or seeked; normal.
-            }
-        }
+        await _proxy.ProxyAsync(HttpContext, friend, itemId, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

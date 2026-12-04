@@ -16,6 +16,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
     {
         serviceCollection.AddHttpClient(FriendClient.HttpClientName, c => c.Timeout = TimeSpan.FromMinutes(5));
         serviceCollection.AddSingleton<FriendClient>();
+        serviceCollection.AddSingleton<FriendStreamProxy>();
         serviceCollection.AddSingleton<FriendSyncService>();
         serviceCollection.AddSingleton<DirectLinkTracker>();
         serviceCollection.AddSingleton<NewMediaVisibility>();

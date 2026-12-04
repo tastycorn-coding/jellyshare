@@ -23,22 +23,39 @@ namespace Jellyfin.Plugin.Jellyshare.Sync;
 /// Mirrors friends' movies and episodes into the Jellyshare folders as .strm files.
 /// Priority: your own copy, then friends in list order. Movies are matched whole;
 /// shows are matched per episode, so friends fill only the episodes you're missing.
+///
+/// Layout:
+///   Movies\{friend id}\Title (Year) [tmdbid-1]\Title (Year) [tmdbid-1].strm
+///   Shows\Show (Year) [tvdbid-1]\Season 01\Show S01E01.strm
+/// Show folders sit directly in the Shows folder (Jellyfin treats any top-level folder of a
+/// Shows library as a show) and are shared by friends: each .strm's address names its friend.
 /// </summary>
 public class FriendSyncService
 {
     /// <summary>Marker file in every movie or show folder Jellyshare creates. Only marked folders are ever touched.</summary>
     public const string MarkerFileName = ".jellyshare";
 
+    /// <summary>Above this many changed folders, one full library scan beats many targeted refreshes.</summary>
+    private const int TargetedRefreshLimit = 300;
+
     private readonly ILibraryManager _libraryManager;
+    private readonly ILibraryMonitor _libraryMonitor;
     private readonly IServerApplicationHost _appHost;
     private readonly FriendClient _friendClient;
     private readonly NewMediaVisibility _visibility;
     private readonly ILogger<FriendSyncService> _logger;
     private readonly SemaphoreSlim _lock = new(1, 1);
 
-    public FriendSyncService(ILibraryManager libraryManager, IServerApplicationHost appHost, FriendClient friendClient, NewMediaVisibility visibility, ILogger<FriendSyncService> logger)
+    public FriendSyncService(
+        ILibraryManager libraryManager,
+        ILibraryMonitor libraryMonitor,
+        IServerApplicationHost appHost,
+        FriendClient friendClient,
+        NewMediaVisibility visibility,
+        ILogger<FriendSyncService> logger)
     {
         _libraryManager = libraryManager;
+        _libraryMonitor = libraryMonitor;
         _appHost = appHost;
         _friendClient = friendClient;
         _visibility = visibility;
@@ -77,86 +94,76 @@ public class FriendSyncService
                 Directory.CreateDirectory(root);
             }
 
-            // Everything you own already "claims" its keys, so friends' copies of it are skipped.
+            var friends = config.Friends.Where(f => f.Enabled).ToList();
+
+            // All friends at once: on a fast connection this is the slow part.
+            var fetches = friends.Select(f => FetchFriendAsync(f, movieRoot is not null, showRoot is not null, cancellationToken)).ToList();
+
+            // Meanwhile, work out what you own. Everything you own "claims" its keys.
             var claimedMovies = movieRoot is null ? new HashSet<string>() : GetLocalMovieKeys(ourRoots);
             var claimedEpisodes = showRoot is null ? new HashSet<string>() : GetLocalEpisodeKeys(ourRoots);
 
-            var friends = config.Friends.Where(f => f.Enabled).ToList();
+            var catalogs = await Task.WhenAll(fetches).ConfigureAwait(false);
+            progress?.Report(50);
 
+            var changedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var reachable = new HashSet<Guid>();
+            var showPlan = new ShowPlan();
+
+            // Apply priority strictly in list order.
             for (var i = 0; i < friends.Count; i++)
             {
                 var friend = friends[i];
-                FriendCatalog catalog;
-                try
-                {
-                    catalog = await FetchCatalogAsync(friend, movieRoot is not null, showRoot is not null, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                var catalog = catalogs[i];
+                if (catalog.Error is not null)
                 {
                     // Offline friend: leave their existing files alone rather than wiping them.
-                    _logger.LogWarning(ex, "Jellyshare: could not reach {Friend}", friend.Name);
-                    friend.LastSyncResult = "Could not reach server: " + ex.Message;
-                    summary.Messages.Add($"{friend.Name}: could not reach server ({ex.Message})");
+                    friend.LastSyncResult = "Could not reach server: " + catalog.Error;
+                    summary.Messages.Add($"{friend.Name}: could not reach server ({catalog.Error})");
                     continue;
                 }
 
-                // Direct links: picks up a friend who installed Jellyshare since, or a revoked registration.
-                try
-                {
-                    await _friendClient.EnsurePeerAsync(friend, _appHost.SystemId, _appHost.FriendlyName, cancellationToken).ConfigureAwait(false);
-                }
-                catch (HttpRequestException ex)
-                {
-                    _logger.LogInformation(ex, "Jellyshare: direct-link check with {Friend} failed", friend.Name);
-                }
-
+                reachable.Add(friend.Id);
                 var parts = new List<string>();
+
                 if (movieRoot is not null)
                 {
-                    var r = SyncMovies(Path.Combine(movieRoot, FriendFolder(friend)), catalog.Movies, claimedMovies, friend, config, streamBase);
+                    var r = SyncMovies(Path.Combine(movieRoot, FriendFolder(friend)), catalog.Movies, claimedMovies, friend, config, streamBase, changedFolders);
                     parts.Add(string.Format(CultureInfo.InvariantCulture, "{0} movies ({1} you or a higher friend already have)", r.Kept, r.Duplicates));
-                    summary.Changed |= r.Changed;
                 }
 
                 if (showRoot is not null)
                 {
-                    var r = SyncEpisodes(Path.Combine(showRoot, FriendFolder(friend)), catalog, claimedEpisodes, friend, config, streamBase);
+                    var r = PlanEpisodes(catalog, claimedEpisodes, friend, showPlan);
                     parts.Add(string.Format(CultureInfo.InvariantCulture, "{0} episodes ({1} you or a higher friend already have)", r.Kept, r.Duplicates));
-                    summary.Changed |= r.Changed;
                 }
-
-                // Items already in the library; new ones are handled as Jellyfin adds them.
-                await _visibility.ApplyAsync(friend, cancellationToken).ConfigureAwait(false);
 
                 friend.LastSync = DateTime.UtcNow;
                 friend.LastSyncResult = "Sharing " + string.Join(", ", parts) + ". "
                     + (DirectRouter.CanLinkDirectly(friend) ? "Apps stream directly from them." : "Video relays through this server.");
                 summary.Messages.Add($"{friend.Name}: {friend.LastSyncResult}");
-
-                progress?.Report(100.0 * (i + 1) / Math.Max(1, friends.Count));
             }
 
-            // Friends that were removed or disabled: delete their folders.
-            var keep = new HashSet<string>(friends.Select(FriendFolder), StringComparer.OrdinalIgnoreCase);
-            foreach (var root in ourRoots)
+            if (showRoot is not null)
             {
-                foreach (var dir in Directory.EnumerateDirectories(root))
-                {
-                    if (!keep.Contains(Path.GetFileName(dir)))
-                    {
-                        summary.Changed |= RemoveMarkedFoldersExcept(dir, new HashSet<string>()) > 0;
-                        TryDeleteIfEmpty(dir);
-                    }
-                }
+                WriteShows(showRoot, showPlan, reachable, config, streamBase, changedFolders);
             }
 
+            if (movieRoot is not null)
+            {
+                RemoveDepartedFriends(movieRoot, friends, changedFolders);
+            }
+
+            progress?.Report(80);
             plugin.SaveConfiguration();
 
-            if (summary.Changed)
-            {
-                _libraryManager.QueueLibraryScan();
-            }
+            summary.Changed = changedFolders.Count > 0;
+            RefreshLibrary(changedFolders);
 
+            // Items already in the library; new ones are handled as Jellyfin adds them.
+            await _visibility.ApplyAllAsync(cancellationToken).ConfigureAwait(false);
+
+            progress?.Report(100);
             return summary;
         }
         finally
@@ -165,26 +172,80 @@ public class FriendSyncService
         }
     }
 
-    private async Task<FriendCatalog> FetchCatalogAsync(FriendServer friend, bool movies, bool shows, CancellationToken cancellationToken)
+    /// <summary>
+    /// Everything that talks to one friend: direct-link check plus their catalog, in parallel.
+    /// Never throws for network problems; they come back as <see cref="FriendCatalog.Error"/>.
+    /// </summary>
+    private async Task<FriendCatalog> FetchFriendAsync(FriendServer friend, bool movies, bool shows, CancellationToken cancellationToken)
     {
         var catalog = new FriendCatalog();
-        if (movies)
+        try
         {
-            catalog.Movies = await _friendClient.GetItemsAsync(friend, "Movie", cancellationToken).ConfigureAwait(false);
-        }
+            var peer = EnsurePeerQuietlyAsync(friend, cancellationToken);
+            var movieTask = movies ? _friendClient.GetItemsAsync(friend, "Movie", cancellationToken) : Task.FromResult(new List<RemoteItem>());
+            var seriesTask = shows ? _friendClient.GetItemsAsync(friend, "Series", cancellationToken) : Task.FromResult(new List<RemoteItem>());
+            var episodeTask = shows ? _friendClient.GetItemsAsync(friend, "Episode", cancellationToken) : Task.FromResult(new List<RemoteItem>());
 
-        if (shows)
+            catalog.Movies = await movieTask.ConfigureAwait(false);
+            catalog.Series = await seriesTask.ConfigureAwait(false);
+            catalog.Episodes = await episodeTask.ConfigureAwait(false);
+            await peer.ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            catalog.Series = await _friendClient.GetItemsAsync(friend, "Series", cancellationToken).ConfigureAwait(false);
-            catalog.Episodes = await _friendClient.GetItemsAsync(friend, "Episode", cancellationToken).ConfigureAwait(false);
+            _logger.LogWarning(ex, "Jellyshare: could not reach {Friend}", friend.Name);
+            catalog.Error = ex.Message;
         }
 
         return catalog;
     }
 
+    /// <summary>Picks up a friend who installed Jellyshare since, or a revoked registration.</summary>
+    private async Task EnsurePeerQuietlyAsync(FriendServer friend, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _friendClient.EnsurePeerAsync(friend, _appHost.SystemId, _appHost.FriendlyName, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogInformation(ex, "Jellyshare: direct-link check with {Friend} failed", friend.Name);
+        }
+    }
+
+    /// <summary>
+    /// Asks Jellyfin to rescan only the folders that changed, the way it reacts to files changing
+    /// on disk. A big first import is cheaper as one full scan.
+    /// </summary>
+    private void RefreshLibrary(HashSet<string> changedFolders)
+    {
+        if (changedFolders.Count == 0)
+        {
+            return;
+        }
+
+        if (changedFolders.Count > TargetedRefreshLimit)
+        {
+            _libraryManager.QueueLibraryScan();
+            return;
+        }
+
+        foreach (var folder in changedFolders)
+        {
+            _libraryMonitor.ReportFileSystemChanged(folder);
+        }
+    }
+
     // ---------------------------------------------------------------- movies
 
-    private SyncResult SyncMovies(string friendDir, List<RemoteItem> movies, HashSet<string> claimed, FriendServer friend, PluginConfiguration config, string streamBase)
+    private SyncResult SyncMovies(
+        string friendDir,
+        List<RemoteItem> movies,
+        HashSet<string> claimed,
+        FriendServer friend,
+        PluginConfiguration config,
+        string streamBase,
+        HashSet<string> changedFolders)
     {
         var result = new SyncResult();
         var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -207,26 +268,57 @@ public class FriendSyncService
             }
 
             var movieDir = Path.Combine(friendDir, folderName);
-            result.Changed |= EnsureMarkedFolder(movieDir, friend);
-            result.Changed |= WriteStrm(Path.Combine(movieDir, folderName + ".strm"), friend, movie.Id, config, streamBase);
+            var changed = EnsureMarkedFolder(movieDir);
+            changed |= WriteStrm(Path.Combine(movieDir, folderName + ".strm"), friend, movie.Id, config, streamBase);
+            if (changed)
+            {
+                changedFolders.Add(movieDir);
+            }
+
             result.Kept++;
         }
 
-        result.Changed |= RemoveMarkedFoldersExcept(friendDir, wanted) > 0;
+        foreach (var removed in RemoveMarkedFoldersExcept(friendDir, wanted))
+        {
+            changedFolders.Add(removed);
+        }
+
         return result;
+    }
+
+    /// <summary>Movie folders of friends that were removed or disabled.</summary>
+    private void RemoveDepartedFriends(string movieRoot, List<FriendServer> enabledFriends, HashSet<string> changedFolders)
+    {
+        var keep = new HashSet<string>(enabledFriends.Select(FriendFolder), StringComparer.OrdinalIgnoreCase);
+        foreach (var dir in Directory.EnumerateDirectories(movieRoot))
+        {
+            if (keep.Contains(Path.GetFileName(dir)))
+            {
+                continue;
+            }
+
+            foreach (var removed in RemoveMarkedFoldersExcept(dir, new HashSet<string>()))
+            {
+                changedFolders.Add(removed);
+            }
+
+            TryDeleteIfEmpty(dir);
+        }
     }
 
     // ---------------------------------------------------------------- shows
 
-    private SyncResult SyncEpisodes(string friendDir, FriendCatalog catalog, HashSet<string> claimed, FriendServer friend, PluginConfiguration config, string streamBase)
+    /// <summary>Decides which of this friend's episodes are wanted. Writing happens once for all friends.</summary>
+    private static SyncResult PlanEpisodes(FriendCatalog catalog, HashSet<string> claimed, FriendServer friend, ShowPlan plan)
     {
         var result = new SyncResult();
-        var seriesById = catalog.Series.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
+        var seriesById = new Dictionary<string, RemoteItem>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in catalog.Series)
+        {
+            seriesById.TryAdd(s.Id, s);
+        }
 
-        // Show folder name -> wanted .strm paths relative to that folder.
-        var wanted = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-
-        // Stable order: by show, season, episode, so the same episode wins each sync.
+        // Stable order: by show, season, episode, so the same copy wins each sync.
         var episodes = catalog.Episodes
             .Where(IsPlayableRemote)
             .Where(e => e.SeriesId is not null && e.ParentIndexNumber is not null && e.IndexNumber is not null)
@@ -249,38 +341,114 @@ public class FriendSyncService
                 continue;
             }
 
-            claimed.UnionWith(keys);
-
-            var showFolder = TitleFolderName(series.Name, series.ProductionYear, series.GetProviderId("Tmdb"), series.GetProviderId("Tvdb"), series.GetProviderId("Imdb"));
+            var showFolder = plan.FolderFor(seriesKeys, () => TitleFolderName(series.Name, series.ProductionYear, series.GetProviderId("Tmdb"), series.GetProviderId("Tvdb"), series.GetProviderId("Imdb")));
             var relative = Path.Combine(SeasonFolderName(episode.ParentIndexNumber.Value), EpisodeFileName(series.Name, episode) + ".strm");
-
-            if (!wanted.TryGetValue(showFolder, out var files))
+            if (!plan.TryAdd(showFolder, relative, friend, episode.Id))
             {
-                files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                wanted[showFolder] = files;
+                continue; // same file name already planned (higher friend, or a duplicate on their server)
             }
 
-            if (!files.Add(relative))
+            claimed.UnionWith(keys);
+            result.Kept++;
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Writes the planned episodes and removes ones no longer wanted. Files from friends who were
+    /// unreachable this time are kept, so an offline friend's episodes don't vanish.
+    /// </summary>
+    private void WriteShows(string showRoot, ShowPlan plan, HashSet<Guid> reachable, PluginConfiguration config, string streamBase, HashSet<string> changedFolders)
+    {
+        foreach (var (showFolder, files) in plan.Shows)
+        {
+            var showDir = Path.Combine(showRoot, showFolder);
+            var changed = EnsureMarkedFolder(showDir);
+            foreach (var (relative, source) in files)
+            {
+                changed |= WriteStrm(Path.Combine(showDir, relative), source.Friend, source.ItemId, config, streamBase);
+            }
+
+            if (changed)
+            {
+                changedFolders.Add(showDir);
+            }
+        }
+
+        foreach (var showDir in Directory.EnumerateDirectories(showRoot))
+        {
+            if (!File.Exists(Path.Combine(showDir, MarkerFileName)))
+            {
+                // Earlier layout (Shows\{friend id}\...): clear it out. Never touches unmarked folders.
+                if (Guid.TryParseExact(Path.GetFileName(showDir), "N", out _))
+                {
+                    if (RemoveMarkedFoldersExcept(showDir, new HashSet<string>()).Count > 0)
+                    {
+                        changedFolders.Add(showDir);
+                    }
+
+                    TryDeleteIfEmpty(showDir);
+                }
+
+                continue;
+            }
+
+            plan.Shows.TryGetValue(Path.GetFileName(showDir), out var wanted);
+            if (RemoveUnwantedEpisodes(showDir, wanted, reachable) > 0)
+            {
+                changedFolders.Add(showDir);
+            }
+        }
+    }
+
+    private int RemoveUnwantedEpisodes(string showDir, Dictionary<string, EpisodeSource>? wanted, HashSet<Guid> reachable)
+    {
+        var removed = 0;
+        foreach (var file in Directory.EnumerateFiles(showDir, "*.strm", SearchOption.AllDirectories))
+        {
+            if (wanted is not null && wanted.ContainsKey(Path.GetRelativePath(showDir, file)))
             {
                 continue;
             }
 
-            var showDir = Path.Combine(friendDir, showFolder);
-            result.Changed |= EnsureMarkedFolder(showDir, friend);
-            result.Changed |= WriteStrm(Path.Combine(showDir, relative), friend, episode.Id, config, streamBase);
-            result.Kept++;
+            // Keep files of friends we couldn't reach; drop removed friends' and unwanted ones.
+            if (DirectRouter.TryParseStreamPath(SafeReadAllText(file), out var owner, out _) && !reachable.Contains(owner)
+                && Plugin.Instance!.Configuration.Friends.Any(f => f.Id == owner && f.Enabled))
+            {
+                continue;
+            }
+
+            try
+            {
+                File.Delete(file);
+                removed++;
+            }
+            catch (IOException ex)
+            {
+                _logger.LogWarning(ex, "Jellyshare: could not remove {File}", file);
+            }
         }
 
-        // Whole shows no longer wanted.
-        result.Changed |= RemoveMarkedFoldersExcept(friendDir, new HashSet<string>(wanted.Keys, StringComparer.OrdinalIgnoreCase)) > 0;
-
-        // Single episodes no longer wanted (friend deleted it, or you now have it).
-        foreach (var (showFolder, files) in wanted)
+        foreach (var season in Directory.EnumerateDirectories(showDir))
         {
-            result.Changed |= RemoveStrmFilesExcept(Path.Combine(friendDir, showFolder), files) > 0;
+            TryDeleteIfEmpty(season);
         }
 
-        return result;
+        // Nothing left but the marker: remove the show.
+        if (!Directory.EnumerateFiles(showDir, "*.strm", SearchOption.AllDirectories).Any())
+        {
+            try
+            {
+                Directory.Delete(showDir, recursive: true);
+            }
+            catch (IOException ex)
+            {
+                _logger.LogWarning(ex, "Jellyshare: could not remove {Dir}", showDir);
+            }
+        }
+
+        return removed;
     }
 
     private static string SeasonFolderName(int season) =>
@@ -445,16 +613,17 @@ public class FriendSyncService
     }
 
     /// <summary>Creates the folder with its marker. Returns true if it was new.</summary>
-    private static bool EnsureMarkedFolder(string dir, FriendServer friend)
+    private static bool EnsureMarkedFolder(string dir)
     {
-        var isNew = !Directory.Exists(dir);
-        Directory.CreateDirectory(dir);
         var marker = Path.Combine(dir, MarkerFileName);
-        if (!File.Exists(marker))
+        if (File.Exists(marker))
         {
-            File.WriteAllText(marker, friend.Id.ToString("N") + "\n");
+            return false;
         }
 
+        var isNew = !Directory.Exists(dir);
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(marker, "Managed by Jellyshare. Files here are rewritten and deleted on sync.\n");
         return isNew;
     }
 
@@ -469,7 +638,7 @@ public class FriendSyncService
             Uri.EscapeDataString(remoteItemId),
             StreamSigner.Sign(config.SigningSecret, friend.Id, remoteItemId));
 
-        if (File.Exists(strmPath) && File.ReadAllText(strmPath).Trim() == url)
+        if (SafeReadAllText(strmPath)?.Trim() == url)
         {
             return false;
         }
@@ -479,15 +648,27 @@ public class FriendSyncService
         return true;
     }
 
-    /// <summary>Deletes marked subfolders of <paramref name="parent"/> not in <paramref name="wanted"/>.</summary>
-    private int RemoveMarkedFoldersExcept(string parent, HashSet<string> wanted)
+    private static string? SafeReadAllText(string path)
     {
+        try
+        {
+            return File.ReadAllText(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Deletes marked subfolders of <paramref name="parent"/> not in <paramref name="wanted"/>. Returns the deleted paths.</summary>
+    private List<string> RemoveMarkedFoldersExcept(string parent, HashSet<string> wanted)
+    {
+        var removed = new List<string>();
         if (!Directory.Exists(parent))
         {
-            return 0;
+            return removed;
         }
 
-        var removed = 0;
         foreach (var dir in Directory.EnumerateDirectories(parent))
         {
             if (wanted.Contains(Path.GetFileName(dir)) || !File.Exists(Path.Combine(dir, MarkerFileName)))
@@ -498,45 +679,12 @@ public class FriendSyncService
             try
             {
                 Directory.Delete(dir, recursive: true);
-                removed++;
+                removed.Add(dir);
             }
             catch (IOException ex)
             {
                 _logger.LogWarning(ex, "Jellyshare: could not remove {Dir}", dir);
             }
-        }
-
-        return removed;
-    }
-
-    /// <summary>Deletes .strm files in a marked show folder that aren't wanted, then empty season folders.</summary>
-    private int RemoveStrmFilesExcept(string showDir, HashSet<string> wantedRelative)
-    {
-        if (!File.Exists(Path.Combine(showDir, MarkerFileName)))
-        {
-            return 0;
-        }
-
-        var removed = 0;
-        foreach (var file in Directory.EnumerateFiles(showDir, "*.strm", SearchOption.AllDirectories))
-        {
-            if (!wantedRelative.Contains(Path.GetRelativePath(showDir, file)))
-            {
-                try
-                {
-                    File.Delete(file);
-                    removed++;
-                }
-                catch (IOException ex)
-                {
-                    _logger.LogWarning(ex, "Jellyshare: could not remove {File}", file);
-                }
-            }
-        }
-
-        foreach (var season in Directory.EnumerateDirectories(showDir))
-        {
-            TryDeleteIfEmpty(season);
         }
 
         return removed;
@@ -559,7 +707,7 @@ public class FriendSyncService
     private static string? FullPathOrNull(string? path) =>
         string.IsNullOrWhiteSpace(path) ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(path.Trim()));
 
-    private static bool IsInside(string path, string root)
+    internal static bool IsInside(string path, string root)
     {
         var full = Path.GetFullPath(path);
         return full.Equals(root, StringComparison.OrdinalIgnoreCase)
@@ -580,6 +728,44 @@ public class FriendSyncService
         public List<RemoteItem> Series { get; set; } = new();
 
         public List<RemoteItem> Episodes { get; set; } = new();
+
+        public string? Error { get; set; }
+    }
+
+    private sealed record EpisodeSource(FriendServer Friend, string ItemId);
+
+    /// <summary>Show folder -> (path inside the show -> which friend's episode).</summary>
+    private sealed class ShowPlan
+    {
+        public Dictionary<string, Dictionary<string, EpisodeSource>> Shows { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        private Dictionary<string, string> FolderBySeriesKey { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// One folder per show, even when friends tag it differently (one has a TVDB id, another
+        /// only TMDB): the first folder planned for any of its ids is reused.
+        /// </summary>
+        public string FolderFor(List<string> seriesKeys, Func<string> newName)
+        {
+            var folder = seriesKeys.Select(k => FolderBySeriesKey.GetValueOrDefault(k)).FirstOrDefault(f => f is not null) ?? newName();
+            foreach (var key in seriesKeys)
+            {
+                FolderBySeriesKey.TryAdd(key, folder);
+            }
+
+            return folder;
+        }
+
+        public bool TryAdd(string showFolder, string relative, FriendServer friend, string itemId)
+        {
+            if (!Shows.TryGetValue(showFolder, out var files))
+            {
+                files = new Dictionary<string, EpisodeSource>(StringComparer.OrdinalIgnoreCase);
+                Shows[showFolder] = files;
+            }
+
+            return files.TryAdd(relative, new EpisodeSource(friend, itemId));
+        }
     }
 
     private sealed class SyncResult
@@ -587,8 +773,6 @@ public class FriendSyncService
         public int Kept { get; set; }
 
         public int Duplicates { get; set; }
-
-        public bool Changed { get; set; }
     }
 }
 

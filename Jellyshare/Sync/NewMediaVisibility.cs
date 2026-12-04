@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.Jellyshare.Configuration;
+using Jellyfin.Plugin.Jellyshare.Sharing;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Entities;
@@ -16,15 +17,16 @@ namespace Jellyfin.Plugin.Jellyshare.Sync;
 
 /// <summary>
 /// Keeps a friend's items out of "Recently Added" when <see cref="FriendServer.HideFromNew"/> is on.
-/// Jellyfin picks recently added items by date added, so hidden friends' items get a date added
-/// of 2000-01-01. Unhiding restores the date their .strm file was created.
+/// Jellyfin picks recently added items by date added, so hidden friends' movies and episodes get a
+/// date added of 2000-01-01. Unhiding restores the date their .strm file was created.
+/// The owning friend is read from each item's .strm address.
 /// </summary>
 public class NewMediaVisibility : IHostedService
 {
     /// <summary>Date added for hidden items: old enough never to be "recent".</summary>
     public static readonly DateTime HiddenDate = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-    private static readonly BaseItemKind[] Kinds = { BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Season, BaseItemKind.Episode };
+    private static readonly BaseItemKind[] Kinds = { BaseItemKind.Movie, BaseItemKind.Episode };
 
     private readonly ILibraryManager _libraryManager;
     private readonly ILogger<NewMediaVisibility> _logger;
@@ -48,23 +50,15 @@ public class NewMediaVisibility : IHostedService
     }
 
     /// <summary>
-    /// Brings every item of one friend in line with their setting. Returns how many changed.
+    /// Brings every Jellyshare item in line with its friend's setting. Only items whose date needs
+    /// to change are written. Returns how many changed.
     /// </summary>
-    public async Task<int> ApplyAsync(FriendServer friend, CancellationToken cancellationToken)
+    public async Task<int> ApplyAllAsync(CancellationToken cancellationToken)
     {
-        var folders = FriendFolders(friend);
-        if (folders.Count == 0)
-        {
-            return 0;
-        }
-
-        var items = _libraryManager.GetItemList(new InternalItemsQuery { IncludeItemTypes = Kinds, Recursive = true })
-            .Where(i => i.Path is not null && folders.Any(f => IsInside(i.Path, f)));
-
         var changed = 0;
-        foreach (var item in items)
+        foreach (var video in JellyshareItems())
         {
-            if (await ApplyToItemAsync(item, friend.HideFromNew, cancellationToken).ConfigureAwait(false))
+            if (await ApplyToItemAsync(video, cancellationToken).ConfigureAwait(false))
             {
                 changed++;
             }
@@ -77,82 +71,103 @@ public class NewMediaVisibility : IHostedService
     {
         try
         {
-            var item = e.Item;
-            if (item.Path is null || !Kinds.Contains(item.GetBaseItemKind()))
+            if (e.Item is Video { IsShortcut: true } video && Kinds.Contains(video.GetBaseItemKind()))
             {
-                return;
-            }
-
-            var friend = FriendOwning(item.Path);
-            if (friend is { HideFromNew: true })
-            {
-                await ApplyToItemAsync(item, true, CancellationToken.None).ConfigureAwait(false);
+                await ApplyToItemAsync(video, CancellationToken.None).ConfigureAwait(false);
             }
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Jellyshare: could not hide {Path} from Recently Added", e.Item?.Path);
+            _logger.LogWarning(ex, "Jellyshare: could not set Recently Added visibility for {Path}", e.Item?.Path);
         }
     }
 
-    private async Task<bool> ApplyToItemAsync(BaseItem item, bool hide, CancellationToken cancellationToken)
+    /// <summary>
+    /// Jellyshare's movies and episodes. Queried under the Jellyshare folders when Jellyfin knows
+    /// them, so a big library isn't walked item by item.
+    /// </summary>
+    private IEnumerable<Video> JellyshareItems()
     {
-        var wanted = hide ? HiddenDate : OriginalDate(item.Path);
-        if (item.DateCreated == wanted)
+        var config = Plugin.Instance?.Configuration;
+        var roots = new[] { config?.LibraryPath, config?.ShowsLibraryPath }
+            .Where(r => !string.IsNullOrWhiteSpace(r))
+            .Select(r => Path.TrimEndingDirectorySeparator(Path.GetFullPath(r!.Trim())))
+            .ToList();
+        if (roots.Count == 0)
         {
-            return false;
+            return Enumerable.Empty<Video>();
         }
 
-        item.DateCreated = wanted;
-        var parent = item.GetParent();
+        var folders = roots.Select(r => _libraryManager.FindByPath(r, true)).ToList();
+        var query = new InternalItemsQuery { IncludeItemTypes = Kinds, Recursive = true, IsVirtualItem = false };
+        if (folders.All(f => f is not null))
+        {
+            query.AncestorIds = folders.Select(f => f!.Id).ToArray();
+            var fast = _libraryManager.GetItemList(query).OfType<Video>().Where(v => v.IsShortcut).ToList();
+            if (fast.Count > 0)
+            {
+                return fast;
+            }
+
+            query.AncestorIds = Array.Empty<Guid>(); // folder found but not linked as an ancestor: fall back
+        }
+
+        return _libraryManager.GetItemList(query)
+            .Where(i => i.Path is not null && roots.Any(r => FriendSyncService.IsInside(i.Path, r)))
+            .OfType<Video>()
+            .Where(v => v.IsShortcut);
+    }
+
+    private async Task<bool> ApplyToItemAsync(Video video, CancellationToken cancellationToken)
+    {
+        if (!DirectRouter.TryParseStreamPath(video.ShortcutPath, out var friendId, out _))
+        {
+            return false; // not one of ours
+        }
+
+        var hide = Plugin.Instance?.Configuration.Friends.FirstOrDefault(f => f.Id == friendId)?.HideFromNew ?? false;
+        DateTime wanted;
+        if (hide)
+        {
+            if (video.DateCreated == HiddenDate)
+            {
+                return false;
+            }
+
+            wanted = HiddenDate;
+        }
+        else
+        {
+            // Only undo our own change; never rewrite dates Jellyfin chose.
+            if (video.DateCreated != HiddenDate)
+            {
+                return false;
+            }
+
+            wanted = OriginalDate(video.Path);
+        }
+
+        var parent = video.GetParent();
         if (parent is null)
         {
             return false;
         }
 
-        await _libraryManager.UpdateItemAsync(item, parent, ItemUpdateType.MetadataEdit, cancellationToken).ConfigureAwait(false);
+        video.DateCreated = wanted;
+        await _libraryManager.UpdateItemAsync(video, parent, ItemUpdateType.MetadataEdit, cancellationToken).ConfigureAwait(false);
         return true;
     }
 
-    /// <summary>When Jellyshare wrote the file or folder, which is what Jellyfin uses by default.</summary>
+    /// <summary>When Jellyshare wrote the file, which is what Jellyfin uses by default.</summary>
     private static DateTime OriginalDate(string path)
     {
         try
         {
-            return File.Exists(path) ? File.GetCreationTimeUtc(path) : Directory.GetCreationTimeUtc(path);
+            return File.GetCreationTimeUtc(path);
         }
         catch (IOException)
         {
             return DateTime.UtcNow;
         }
-    }
-
-    /// <summary>The friend whose Jellyshare folder contains this path, if any.</summary>
-    private static FriendServer? FriendOwning(string path)
-    {
-        var config = Plugin.Instance?.Configuration;
-        return config?.Friends.FirstOrDefault(f => FriendFolders(f).Any(folder => IsInside(path, folder)));
-    }
-
-    private static List<string> FriendFolders(FriendServer friend)
-    {
-        var config = Plugin.Instance?.Configuration;
-        var folders = new List<string>();
-        foreach (var root in new[] { config?.LibraryPath, config?.ShowsLibraryPath })
-        {
-            if (!string.IsNullOrWhiteSpace(root))
-            {
-                folders.Add(Path.Combine(Path.GetFullPath(root.Trim()), friend.Id.ToString("N")));
-            }
-        }
-
-        return folders;
-    }
-
-    private static bool IsInside(string path, string folder)
-    {
-        var full = Path.GetFullPath(path);
-        return full.Equals(folder, StringComparison.OrdinalIgnoreCase)
-            || full.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 }

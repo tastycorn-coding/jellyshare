@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Net.Http;
@@ -19,7 +19,7 @@ public class FriendClient
     public const string HttpClientName = "Jellyshare";
 
     private const string ClientVersion = "0.1.0";
-    private const int PageSize = 500;
+    private const int PageSize = 1000;
 
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
