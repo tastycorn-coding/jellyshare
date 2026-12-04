@@ -192,7 +192,7 @@ public class InviteController : ControllerBase
             policy.EnableLiveTvManagement = false;
             policy.EnableRemoteAccess = true;
             await _userManager.UpdatePolicyAsync(user.Id, policy).ConfigureAwait(false);
-            await _userManager.ChangePassword(user, password).ConfigureAwait(false);
+            await _userManager.ChangePassword(user.Id, password).ConfigureAwait(false);
             await _sessionManager.RevokeUserTokens(user.Id, null).ConfigureAwait(false);
             var createdId = user.Id;
             plugin.Mutate(c => c.InvitedUserIds = c.InvitedUserIds.Append(createdId).Distinct().ToList());

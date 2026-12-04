@@ -21,7 +21,7 @@ public class FriendClient
 
     public const string StreamClientName = "JellyshareStream";
 
-    private const string ClientVersion = "0.1.0";
+    private static readonly string ClientVersion = typeof(FriendClient).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
     private const int PageSize = 1000;
 
     /// <summary>Far above any real subtitle file.</summary>

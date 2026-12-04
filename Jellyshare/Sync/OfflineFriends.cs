@@ -306,7 +306,7 @@ public class OfflineFriends : IHostedService, IDisposable
     /// <summary>Adds the tag to every user's blocked tags. Only ever added, never removed: it does nothing while no item has it.</summary>
     private async Task BlockTagForAllUsersAsync()
     {
-        foreach (var user in _userManager.Users.ToList())
+        foreach (var user in _userManager.GetUsers().ToList())
         {
             var blocked = user.GetPreference(PreferenceKind.BlockedTags);
             if (blocked.Contains(Tag, StringComparer.OrdinalIgnoreCase))

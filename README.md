@@ -2,7 +2,7 @@
 
 A Jellyfin plugin that brings movies and TV shows from friends' Jellyfin servers into your own library. When you and a friend both have something, your copy is the one that plays.
 
-Targets Jellyfin 10.11 (.NET 9).
+Targets Jellyfin 12.4 (.NET 10). Friends' servers can run older Jellyfin versions; only this plugin has to match yours.
 
 ## How it works
 
@@ -79,7 +79,7 @@ Episodes the friend's server lists as missing (no file), and files that are them
 
 ## Install from the plugin catalog (recommended for friends)
 
-1. In Jellyfin, open **Dashboard → Plugins → Repositories** (in 10.11: **Dashboard → Plugins → Manage repositories**) and add:
+1. In Jellyfin, open **Dashboard → Plugins → Repositories** and add:
    - Name: `Jellyshare`
    - URL: `https://raw.githubusercontent.com/tastycorn-coding/jellyshare/main/manifest.json`
 2. Open **Catalog**, find **Jellyshare** under General, and install it.
@@ -130,4 +130,4 @@ When relaying video, your server follows a friend's redirects only to their own 
 dotnet test
 ```
 
-Covers direct-link signing, expiry and idle limits, stream-address parsing, what sync imports (ownership, friend priority, gap-filling, double episodes, specials, shows tagged differently by different friends) and the files it writes and removes (offline friends kept, unmarked folders never touched, old layout cleaned up), which seasons and shows hide with an offline friend, and subtitle copies (naming, which formats are copied, cleanup, files Jellyshare didn't write left alone). Runs on .NET 10; the plugin itself targets .NET 9 to match Jellyfin.
+Covers direct-link signing, expiry and idle limits, stream-address parsing, what sync imports (ownership, friend priority, gap-filling, double episodes, specials, shows tagged differently by different friends) and the files it writes and removes (offline friends kept, unmarked folders never touched, old layout cleaned up), which seasons and shows hide with an offline friend, and subtitle copies (naming, which formats are copied, cleanup, files Jellyshare didn't write left alone). Runs on .NET 10, like the plugin.
