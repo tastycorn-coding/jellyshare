@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -61,7 +61,7 @@ public class OneCopy : IHostedService, IDisposable
     }
 
     /// <summary>
-    /// Turns on series merging for every library that holds the Jellyshare Shows folder.
+    /// Turns on series merging for every library that holds the Jellyshare Shows folder or a friend folder in it.
     /// Returns true if any library changed; it then needs a scan for existing shows to merge.
     /// </summary>
     public bool EnsureSeriesMerging(string showRoot)
@@ -69,7 +69,7 @@ public class OneCopy : IHostedService, IDisposable
         var changed = false;
         foreach (var library in _libraryManager.GetVirtualFolders())
         {
-            if (!library.Locations.Any(l => IsSameOrInside(showRoot, l))
+            if (!library.Locations.Any(l => IsSameOrInside(showRoot, l) || IsSameOrInside(l, showRoot))
                 || !Guid.TryParse(library.ItemId, out var id)
                 || _libraryManager.GetItemById(id) is not CollectionFolder folder)
             {

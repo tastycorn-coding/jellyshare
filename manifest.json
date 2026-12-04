@@ -9,6 +9,14 @@
         "imageUrl":  "https://raw.githubusercontent.com/tastycorn-coding/jellyshare/main/images/logo.jpg",
         "versions":  [
                          {
+                             "version":  "0.2.3.0",
+                             "changelog":  "One folder per friend, named after them (Movies\\Alice, TV\\Alice); each friend\u0027s TV folder is added to your Shows library automatically. One .strm per movie or episode, no per-title marker files.",
+                             "targetAbi":  "12.4.0.0",
+                             "sourceUrl":  "https://github.com/tastycorn-coding/jellyshare/releases/download/v0.2.3/jellyshare_0.2.3.0.zip",
+                             "checksum":  "e635c4b0701df6853c91d733f3cca42f",
+                             "timestamp":  "2026-12-04T23:14:06Z"
+                         },
+                         {
                              "version":  "0.2.2.0",
                              "changelog":  "Subtitles are listed inside each .strm and fetched from friends only when picked; nothing downloaded ahead. Clearer direct-streaming message.",
                              "targetAbi":  "12.4.0.0",

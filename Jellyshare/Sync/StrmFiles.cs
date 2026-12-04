@@ -2,20 +2,28 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using Jellyfin.Plugin.Jellyshare.Configuration;
-using Jellyfin.Plugin.Jellyshare.Sharing;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Jellyshare.Sync;
 
 /// <summary>
-/// Writes and cleans up Jellyshare's .strm files. Only folders holding the marker file are ever
-/// changed or deleted, so a wrongly chosen folder can't lose your own media.
+/// Writes and cleans up Jellyshare's .strm files inside a friend's folder
+/// (<see cref="FriendFolders"/>): one .strm per movie or episode and nothing else.
+///
+/// A folder is only ever deleted if it holds no video file of its own (only .strm files and what
+/// Jellyfin saves beside them), so media you put in a friend's folder by mistake is never lost.
 /// </summary>
 public class StrmFiles
 {
-    /// <summary>Marker file in every movie or show folder Jellyshare creates.</summary>
+    /// <summary>Marker earlier versions put in every movie and show folder; removed as folders are rewritten.</summary>
     public const string MarkerFileName = ".jellyshare";
+
+    /// <summary>Real video files: a folder holding one is never deleted.</summary>
+    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mkv", ".mp4", ".m4v", ".avi", ".mov", ".wmv", ".ts", ".m2ts", ".mts", ".iso", ".mpg", ".mpeg",
+        ".webm", ".flv", ".vob", ".divx", ".ogv", ".3gp", ".rmvb", ".img",
+    };
 
     private readonly ILogger _logger;
 
@@ -33,7 +41,7 @@ public class StrmFiles
         foreach (var (folderName, source) in wanted)
         {
             var movieDir = Path.Combine(friendDir, folderName);
-            var changed = EnsureMarkedFolder(movieDir);
+            var changed = EnsureFolder(movieDir);
             changed |= WriteStrm(Path.Combine(movieDir, folderName + ".strm"), urlFor(source));
             if (changed)
             {
@@ -41,43 +49,22 @@ public class StrmFiles
             }
         }
 
-        foreach (var removed in RemoveMarkedFoldersExcept(friendDir, new HashSet<string>(wanted.Keys, StringComparer.OrdinalIgnoreCase)))
+        foreach (var removed in RemoveFoldersExcept(friendDir, new HashSet<string>(wanted.Keys, StringComparer.OrdinalIgnoreCase)))
         {
             changedFolders.Add(removed);
         }
     }
 
-    /// <summary>Deletes the movie folders of friends no longer in the list (or disabled).</summary>
-    public void RemoveDepartedFriends(string movieRoot, IEnumerable<FriendServer> enabledFriends, ISet<string> changedFolders)
-    {
-        var keep = new HashSet<string>(enabledFriends.Select(f => f.Id.ToString("N")), StringComparer.OrdinalIgnoreCase);
-        foreach (var dir in Directory.EnumerateDirectories(movieRoot))
-        {
-            if (keep.Contains(Path.GetFileName(dir)))
-            {
-                continue;
-            }
-
-            foreach (var removed in RemoveMarkedFoldersExcept(dir, new HashSet<string>()))
-            {
-                changedFolders.Add(removed);
-            }
-
-            TryDeleteIfEmpty(dir);
-        }
-    }
-
     /// <summary>
-    /// Writes the planned episodes and removes ones no longer wanted. Episodes whose friend
-    /// <paramref name="keepFilesOf"/> says to keep (enabled but unreachable this sync) stay, so an
-    /// offline friend's episodes don't vanish.
+    /// Writes one friend's planned shows into their folder and removes episodes and shows no
+    /// longer wanted.
     /// </summary>
-    public void WriteShows(string showRoot, ShowPlan plan, Func<EpisodeSource, string> urlFor, Func<Guid, bool> keepFilesOf, ISet<string> changedFolders)
+    public void WriteShows(string friendDir, ShowPlan plan, Func<EpisodeSource, string> urlFor, ISet<string> changedFolders)
     {
         foreach (var (showFolder, files) in plan.Shows)
         {
-            var showDir = Path.Combine(showRoot, showFolder);
-            var changed = EnsureMarkedFolder(showDir);
+            var showDir = Path.Combine(friendDir, showFolder);
+            var changed = EnsureFolder(showDir);
             foreach (var (relative, source) in files)
             {
                 changed |= WriteStrm(Path.Combine(showDir, relative), urlFor(source));
@@ -89,43 +76,22 @@ public class StrmFiles
             }
         }
 
-        foreach (var showDir in Directory.EnumerateDirectories(showRoot))
+        foreach (var showDir in Directory.EnumerateDirectories(friendDir))
         {
-            if (!File.Exists(Path.Combine(showDir, MarkerFileName)))
-            {
-                // Earlier layout (Shows\{friend id}\...): clear it out. Never touches unmarked folders.
-                if (Guid.TryParseExact(Path.GetFileName(showDir), "N", out _))
-                {
-                    if (RemoveMarkedFoldersExcept(showDir, new HashSet<string>()).Count > 0)
-                    {
-                        changedFolders.Add(showDir);
-                    }
-
-                    TryDeleteIfEmpty(showDir);
-                }
-
-                continue;
-            }
-
             plan.Shows.TryGetValue(Path.GetFileName(showDir), out var wanted);
-            if (RemoveUnwantedEpisodes(showDir, wanted, keepFilesOf) > 0)
+            if (RemoveUnwantedEpisodes(showDir, wanted) > 0)
             {
                 changedFolders.Add(showDir);
             }
         }
     }
 
-    private int RemoveUnwantedEpisodes(string showDir, Dictionary<string, EpisodeSource>? wanted, Func<Guid, bool> keepFilesOf)
+    private int RemoveUnwantedEpisodes(string showDir, Dictionary<string, EpisodeSource>? wanted)
     {
         var removed = 0;
         foreach (var file in Directory.EnumerateFiles(showDir, "*.strm", SearchOption.AllDirectories))
         {
             if (wanted is not null && wanted.ContainsKey(Path.GetRelativePath(showDir, file)))
-            {
-                continue;
-            }
-
-            if (DirectRouter.TryParseStreamPath(SafeReadAllText(file), out var owner, out _) && keepFilesOf(owner))
             {
                 continue;
             }
@@ -143,37 +109,31 @@ public class StrmFiles
 
         foreach (var season in Directory.EnumerateDirectories(showDir))
         {
-            TryDeleteIfEmpty(season);
+            if (!HasStrmOrVideo(season))
+            {
+                TryDelete(season);
+            }
         }
 
-        // Nothing left but the marker: remove the show.
-        if (!Directory.EnumerateFiles(showDir, "*.strm", SearchOption.AllDirectories).Any())
+        if (!HasStrmOrVideo(showDir))
         {
-            try
-            {
-                Directory.Delete(showDir, recursive: true);
-            }
-            catch (IOException ex)
-            {
-                _logger.LogWarning(ex, "Jellyshare: could not remove {Dir}", showDir);
-            }
+            TryDelete(showDir);
         }
 
         return removed;
     }
 
-    /// <summary>Creates the folder with its marker. Returns true if it was new.</summary>
-    public static bool EnsureMarkedFolder(string dir)
+    /// <summary>Creates the folder; drops an earlier version's marker. Returns true if it was new.</summary>
+    public static bool EnsureFolder(string dir)
     {
-        var marker = Path.Combine(dir, MarkerFileName);
-        if (File.Exists(marker))
-        {
-            return false;
-        }
-
         var isNew = !Directory.Exists(dir);
         Directory.CreateDirectory(dir);
-        File.WriteAllText(marker, "Managed by Jellyshare. Files here are rewritten and deleted on sync.\n");
+        var marker = Path.Combine(dir, MarkerFileName);
+        if (!isNew && File.Exists(marker))
+        {
+            File.Delete(marker);
+        }
+
         return isNew;
     }
 
@@ -190,34 +150,71 @@ public class StrmFiles
         return true;
     }
 
-    /// <summary>Deletes marked subfolders of <paramref name="parent"/> not in <paramref name="wanted"/>. Returns the deleted paths.</summary>
-    public List<string> RemoveMarkedFoldersExcept(string parent, HashSet<string> wanted)
+    /// <summary>
+    /// Deletes subfolders of a friend's folder not in <paramref name="wanted"/>, except any holding
+    /// a video file of its own. Returns the deleted paths.
+    /// </summary>
+    public List<string> RemoveFoldersExcept(string friendDir, HashSet<string> wanted)
     {
         var removed = new List<string>();
-        if (!Directory.Exists(parent))
+        if (!Directory.Exists(friendDir))
         {
             return removed;
         }
 
-        foreach (var dir in Directory.EnumerateDirectories(parent))
+        foreach (var dir in Directory.EnumerateDirectories(friendDir))
         {
-            if (wanted.Contains(Path.GetFileName(dir)) || !File.Exists(Path.Combine(dir, MarkerFileName)))
+            if (wanted.Contains(Path.GetFileName(dir)) || HoldsVideo(dir))
             {
                 continue;
             }
 
-            try
+            if (TryDelete(dir))
             {
-                Directory.Delete(dir, recursive: true);
                 removed.Add(dir);
-            }
-            catch (IOException ex)
-            {
-                _logger.LogWarning(ex, "Jellyshare: could not remove {Dir}", dir);
             }
         }
 
         return removed;
+    }
+
+    /// <summary>
+    /// Earlier versions' folders directly under <paramref name="parent"/>, known by their marker
+    /// (shows used to sit right in the Shows folder). Returns the deleted paths.
+    /// </summary>
+    public List<string> RemoveOldMarkedFolders(string parent)
+    {
+        var removed = new List<string>();
+        foreach (var dir in Directory.EnumerateDirectories(parent))
+        {
+            if (File.Exists(Path.Combine(dir, MarkerFileName)) && !HoldsVideo(dir) && TryDelete(dir))
+            {
+                removed.Add(dir);
+            }
+        }
+
+        return removed;
+    }
+
+    private static bool HoldsVideo(string dir) =>
+        Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).Any(f => VideoExtensions.Contains(Path.GetExtension(f)));
+
+    private static bool HasStrmOrVideo(string dir) =>
+        Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
+            .Any(f => Path.GetExtension(f).Equals(".strm", StringComparison.OrdinalIgnoreCase) || VideoExtensions.Contains(Path.GetExtension(f)));
+
+    private bool TryDelete(string dir)
+    {
+        try
+        {
+            Directory.Delete(dir, recursive: true);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Jellyshare: could not remove {Dir}", dir);
+            return false;
+        }
     }
 
     private static string? SafeReadAllText(string path)
@@ -229,20 +226,6 @@ public class StrmFiles
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return null;
-        }
-    }
-
-    private static void TryDeleteIfEmpty(string dir)
-    {
-        try
-        {
-            if (!Directory.EnumerateFileSystemEntries(dir).Any())
-            {
-                Directory.Delete(dir);
-            }
-        }
-        catch (IOException)
-        {
         }
     }
 }

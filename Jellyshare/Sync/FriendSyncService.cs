@@ -24,10 +24,10 @@ namespace Jellyfin.Plugin.Jellyshare.Sync;
 /// written by <see cref="StrmFiles"/>.
 ///
 /// Layout:
-///   Movies\{friend id}\Title (Year) [tmdbid-1]\Title (Year) [tmdbid-1].strm
-///   Shows\Show (Year) [tvdbid-1]\Season 01\Show S01E01.strm
-/// Show folders sit directly in the Shows folder (Jellyfin treats any top-level folder of a
-/// Shows library as a show) and are shared by friends: each .strm's address names its friend.
+///   Movies\Alice\Title (Year) [tmdbid-1]\Title (Year) [tmdbid-1].strm
+///   Shows\Alice\Show (Year) [tvdbid-1]\Season 01\Show S01E01.strm
+/// Each friend's Shows folder is a folder of your Shows library itself (Jellyfin treats every
+/// folder directly inside one as a show); see <see cref="ShowLibraryFolders"/>.
 /// </summary>
 public class FriendSyncService
 {
@@ -43,6 +43,8 @@ public class FriendSyncService
     private readonly OneCopy _oneCopy;
     private readonly StrmFiles _files;
     private readonly SubtitleFiles _subtitles;
+    private readonly FriendFolders _folders;
+    private readonly ShowLibraryFolders _showLibraries;
     private readonly ILogger<FriendSyncService> _logger;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private bool _oldSubtitlesRemoved;
@@ -66,6 +68,8 @@ public class FriendSyncService
         _oneCopy = oneCopy;
         _files = new StrmFiles(logger);
         _subtitles = new SubtitleFiles(logger);
+        _folders = new FriendFolders(_files, logger);
+        _showLibraries = new ShowLibraryFolders(libraryManager, logger);
         _logger = logger;
     }
 
@@ -116,7 +120,7 @@ public class FriendSyncService
 
             var changedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var unreachable = new HashSet<Guid>();
-            var showPlan = new ShowPlan();
+            var showPlans = friends.ToDictionary(f => f.Id, _ => new ShowPlan());
             var moviePlans = new Dictionary<Guid, Dictionary<string, MovieSource>>();
             var counts = new Dictionary<Guid, Counts>();
 
@@ -141,7 +145,7 @@ public class FriendSyncService
 
                 if (showRoot is not null)
                 {
-                    c.Episodes = SyncPlanner.PlanEpisodes(catalog.Series, catalog.Episodes, claimedEpisodes, friend, showPlan, out var d);
+                    c.Episodes = SyncPlanner.PlanEpisodes(catalog.Series, catalog.Episodes, claimedEpisodes, friend, showPlans[friend.Id], out var d);
                     c.Duplicates += d;
                 }
             }
@@ -165,33 +169,53 @@ public class FriendSyncService
 
                 if (showRoot is not null)
                 {
-                    c.ViaEpisodes = SyncPlanner.PlanEpisodes(re.Series, re.Episodes, claimedEpisodes, friend, showPlan, out var d, viaFriend: true);
+                    c.ViaEpisodes = SyncPlanner.PlanEpisodes(re.Series, re.Episodes, claimedEpisodes, friend, showPlans[friend.Id], out var d, viaFriend: true);
                     c.Duplicates += d;
                 }
             }
 
+            // A folder per friend. Offline friends keep theirs as it is.
+            var layoutChanged = false;
+            string? libraryNote = null;
             if (movieRoot is not null)
             {
+                var dirs = _folders.Arrange(movieRoot, friends, out var moved);
+                layoutChanged |= moved;
                 foreach (var friend in friends.Where(f => !unreachable.Contains(f.Id)))
                 {
                     _files.WriteMovies(
-                        Path.Combine(movieRoot, friend.Id.ToString("N")),
+                        dirs[friend.Id],
                         moviePlans[friend.Id],
                         s => SyncPlanner.StrmUrl(streamBase, friend, s.ItemId, secret, s.ViaFriend, s.Subtitles),
                         changedFolders);
                 }
 
-                _files.RemoveDepartedFriends(movieRoot, friends, changedFolders);
+                _folders.RemoveOthers(movieRoot, dirs.Values, changedFolders);
             }
 
             if (showRoot is not null)
             {
-                _files.WriteShows(
-                    showRoot,
-                    showPlan,
-                    s => SyncPlanner.StrmUrl(streamBase, s.Friend, s.ItemId, secret, s.ViaFriend, s.Subtitles),
-                    owner => unreachable.Contains(owner),
-                    changedFolders);
+                // Before 0.2.3 shows sat right in the Shows folder, shared by friends.
+                foreach (var old in _files.RemoveOldMarkedFolders(showRoot))
+                {
+                    changedFolders.Add(old);
+                    layoutChanged = true;
+                }
+
+                var dirs = _folders.Arrange(showRoot, friends, out var moved);
+                layoutChanged |= moved;
+                foreach (var friend in friends.Where(f => !unreachable.Contains(f.Id)))
+                {
+                    _files.WriteShows(
+                        dirs[friend.Id],
+                        showPlans[friend.Id],
+                        s => SyncPlanner.StrmUrl(streamBase, s.Friend, s.ItemId, secret, s.ViaFriend, s.Subtitles),
+                        changedFolders);
+                }
+
+                _folders.RemoveOthers(showRoot, dirs.Values, changedFolders);
+                libraryNote = _showLibraries.Ensure(showRoot, dirs.Values, out var librariesChanged);
+                layoutChanged |= librariesChanged;
             }
 
             // Subtitles now live inside each .strm; clear out files older versions downloaded.
@@ -211,6 +235,11 @@ public class FriendSyncService
                     ? "Could not reach server: " + error
                     : counts[friend.Id].Describe(movieRoot is not null, showRoot is not null, catalogs[i].Reshared is not null, friend);
                 summary.Messages.Add($"{friend.Name}: {results[friend.Id]}");
+            }
+
+            if (libraryNote is not null)
+            {
+                summary.Messages.Add(libraryNote);
             }
 
             if (oldSubtitles > 0)
@@ -246,6 +275,10 @@ public class FriendSyncService
             {
                 summary.Messages.Add("Turned on \"merge series spread across folders\" for your Shows library, so each show appears once.");
                 _libraryManager.QueueLibraryScan(); // existing shows only merge once rescanned
+            }
+            else if (layoutChanged)
+            {
+                _libraryManager.QueueLibraryScan(); // folders moved or library folders changed
             }
             else
             {

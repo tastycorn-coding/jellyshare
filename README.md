@@ -11,7 +11,10 @@ Targets Jellyfin 12.4 (.NET 10). Friends' servers can run older Jellyfin version
 1. **Your friend** creates a normal (not administrator) user on their server for you, with access to only the libraries they want to share. Jellyfin enforces those limits.
 2. **You** add the friend under **Add Friend** on Jellyshare's settings page, with their server address (for example a Cloudflare Tunnel hostname), the username and the password. Jellyshare logs in once and keeps only the access token, never the password.
 3. **Sync** lists the friend's movies, shows and episodes and writes one `.strm` file per movie or episode into the Jellyshare folders. It runs daily at 3am, right after you add a friend or save settings, and whenever you click **Sync now**.
-   - Layout: `Movies\<friend id>\Title (Year) [tmdbid-1]\Title (Year) [tmdbid-1].strm` and `Shows\Show (Year) [tvdbid-1]\Season 01\Show S01E01.strm`. Show folders sit directly in the Shows folder, because Jellyfin treats every top-level folder of a Shows library as a show. They are shared by friends: each `.strm` address names the friend it comes from.
+   - Layout: a folder per friend, named after them, with one `.strm` per movie or episode and nothing else: `Movies\Alice\Title (Year) [tmdbid-1]\Title (Year) [tmdbid-1].strm` and `Shows\Alice\Show (Year) [tvdbid-1]\Season 01\Show S01E01.strm`.
+   - Each friend folder has one hidden file, `.jellyshare-friend`, holding the friend's id. Renaming a friend renames their folder; two friends with the same name get `Alice` and `Alice (2)`. A folder of your own with a friend's name is never used.
+   - Jellyfin treats every folder directly inside a Shows library folder as a show, so each friend's Shows folder is added to your Shows library as a folder of its own (and the Jellyshare Shows folder itself is taken out). Jellyshare does this on every sync as friends come, go and are renamed.
+   - A folder is only deleted if it holds no video file of its own, so media put in a friend's folder by mistake is never lost.
    - All friends are fetched at the same time, and each friend's movies, shows and episodes in parallel. Priority is applied afterwards, in list order.
    - Only files whose content changed are rewritten, and Jellyfin is asked to rescan only the folders that changed, the same way it reacts to files changing on disk. A sync that changes more than 300 folders (such as the first import) triggers one full library scan instead.
 4. **Duplicates**: the priority order is your own copy, then friends in the order listed.
@@ -64,7 +67,7 @@ A watches B, and B watches C. C's library can reach A through B, but only when a
 **One copy of everything**
 - Each movie and show appears once, and Jellyshare picks which copy plays: yours first, then friends in list order. There is no version list to choose from.
 - When you add a movie or episode of your own, a sync runs about 3 minutes after the library goes quiet, so a friend's copy of it disappears straight away instead of at 3am. Removing one of yours brings a friend's copy back the same way.
-- A show you partly own and friends' episodes of it are merged into one show. Jellyfin only does this with the library option "Automatically merge series that are spread across multiple folders", so Jellyshare turns it on for the library holding its Shows folder (and rescans that once).
+- A show you partly own and friends' episodes of it are merged into one show. Jellyfin only does this with the library option "Automatically merge series that are spread across multiple folders", so Jellyshare turns it on for the library holding the friends' Shows folders (and rescans that once).
 
 **Offline friends**
 - Each friend's server is checked every 5 minutes. After two failed checks in a row, their movies and episodes are hidden from every user, in every app, including search, Latest and Next Up. A season or show is hidden too once all of its episodes are. A show you partly own, or that another friend fills in, stays with the episodes that still play.
@@ -104,7 +107,7 @@ The script sets the version, builds, zips the plugin into `dist\`, and adds the 
 Then restart Jellyfin, open **Dashboard → Plugins → Jellyshare** and:
 
 1. Set **Movies folder** to an empty folder, e.g. `C:\Media\Jellyshare\Movies`, and add it to your Movies library.
-2. Set **Shows folder** to a separate empty folder, e.g. `C:\Media\Jellyshare\Shows`, and add it to the **same Shows library as your own TV folder**, so a show you partly own appears as one show.
+2. Set **Shows folder** to a separate empty folder, e.g. `C:\Media\Jellyshare\Shows`, and add it to the **same Shows library as your own TV folder**, so a show you partly own appears as one show. On the first sync Jellyshare swaps it for one folder per friend inside it. If you skip this step and have exactly one Shows library, Jellyshare uses that one.
 3. Add a friend under **Add Friend**. The first sync starts straight away.
 
 Either folder can be left blank to skip movies or shows.
@@ -130,4 +133,4 @@ When relaying video, your server follows a friend's redirects only to their own 
 dotnet test
 ```
 
-Covers direct-link signing, expiry and idle limits, stream-address parsing, what sync imports (ownership, friend priority, gap-filling, double episodes, specials, shows tagged differently by different friends) and the files it writes and removes (offline friends kept, unmarked folders never touched, old layout cleaned up), which seasons and shows hide with an offline friend, and subtitle copies (naming, which formats are copied, cleanup, files Jellyshare didn't write left alone). Runs on .NET 10, like the plugin.
+Covers direct-link signing, expiry and idle limits, stream-address parsing, what sync imports (ownership, friend priority, gap-filling, double episodes, specials, shows tagged differently by different friends) and the files it writes and removes (friend folders named and renamed, real video never deleted, old layouts cleaned up), which seasons and shows hide with an offline friend, and subtitles (listed in the `.strm`, format chosen for the app, signed addresses, old downloaded copies removed). Runs on .NET 10, like the plugin.
