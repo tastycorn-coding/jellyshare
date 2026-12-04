@@ -27,6 +27,11 @@ Targets Jellyfin 10.11 (.NET 9).
 
 7. **Recently Added**: each friend has a "Keep out of Recently Added" checkbox. Jellyfin fills "Recently Added" by date added, so Jellyshare sets that friend's movies, shows, seasons and episodes to a date added of 1 January 2000. They still appear everywhere else, but sort last when a library is sorted by date added. Unticking restores the date Jellyshare created each file. New items are handled as Jellyfin adds them, and every sync rechecks existing ones.
 
+**Managing friends**
+- **Reconnect**: if a friend signs out the "Jellyshare plugin" device, or changes the password of the user they made for you, sync stops with "Login expired". Click **Reconnect** and enter the password. The friend keeps the same id, so their movies and episodes (and your watched status on them) stay put.
+- **Remove**: signs out of the friend's server, drops your direct-link registration there, and syncs straight away so their items leave your library.
+- **Settings are safe to save at any time**: the settings page only changes its own fields. Friends, logins, registrations and secrets are kept even if a sync or a friend's server changed them since the page loaded.
+
 If a friend's server is offline during a sync, their files are left in place rather than deleted. A friend's movie or episode is removed when the friend no longer has it, when you get your own copy, or when you remove the friend.
 
 Episodes the friend's server lists as missing (no file), and files that are themselves someone's `.strm`, are skipped.
@@ -63,7 +68,7 @@ Any HTTPS address works. Cloudflare Tunnel is the current plan. If the friend pr
 dotnet test
 ```
 
-Covers direct-link signing, expiry and idle limits, and stream-address parsing. Runs on .NET 10; the plugin itself targets .NET 9 to match Jellyfin.
+Covers direct-link signing, expiry and idle limits, stream-address parsing, what sync imports (ownership, friend priority, gap-filling, double episodes, specials, shows tagged differently by different friends) and the files it writes and removes (offline friends kept, unmarked folders never touched, old layout cleaned up). Runs on .NET 10; the plugin itself targets .NET 9 to match Jellyfin.
 
 ## Not done yet
 

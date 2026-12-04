@@ -59,19 +59,22 @@ public class ShareController : ControllerBase
         }
 
         var serverId = (body.ServerId ?? string.Empty).Trim();
-        var peer = config.Peers.FirstOrDefault(p => p.UserId == userId && p.ServerId == serverId);
-        if (peer is null)
-        {
-            peer = new SharePeer { UserId = userId, ServerId = serverId };
-            config.Peers.Add(peer);
-        }
 
-        // A new secret every time, so re-registering kills the old links.
-        peer.Secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        peer.UserName = user.Username;
-        peer.ServerName = (body.ServerName ?? string.Empty).Trim();
-        peer.Created = DateTime.UtcNow;
-        plugin.SaveConfiguration();
+        // A new registration (and secret) every time, so re-registering kills the old links.
+        var peer = new SharePeer
+        {
+            UserId = userId,
+            ServerId = serverId,
+            Secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),
+            UserName = user.Username,
+            ServerName = (body.ServerName ?? string.Empty).Trim(),
+            Created = DateTime.UtcNow,
+        };
+
+        plugin.Mutate(c => c.Peers = c.Peers
+            .Where(p => !(p.UserId == userId && p.ServerId == serverId))
+            .Append(peer)
+            .ToList());
 
         _logger.LogInformation("Jellyshare: {Server} registered for direct links as {User}", peer.ServerName, user.Username);
         return Ok(new { PeerId = peer.Id.ToString("N"), peer.Secret });
@@ -89,14 +92,26 @@ public class ShareController : ControllerBase
         return ok ? NoContent() : NotFound();
     }
 
+    /// <summary>A friend's server dropping its own registration, when they remove you.</summary>
+    [HttpDelete("Peer/{id}")]
+    [Authorize]
+    public ActionResult Unregister([FromRoute] Guid id)
+    {
+        if (!Guid.TryParse(User.FindFirst("Jellyfin-UserId")?.Value, out var userId))
+        {
+            return Unauthorized();
+        }
+
+        Plugin.Instance!.Mutate(c => c.Peers = c.Peers.Where(p => !(p.Id == id && p.UserId == userId)).ToList());
+        return NoContent();
+    }
+
     /// <summary>Removes a friend's registration. Every direct link it made stops working at once.</summary>
     [HttpDelete("Peers/{id}")]
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult Revoke([FromRoute] Guid id)
     {
-        var plugin = Plugin.Instance!;
-        plugin.Configuration.Peers.RemoveAll(p => p.Id == id);
-        plugin.SaveConfiguration();
+        Plugin.Instance!.Mutate(c => c.Peers = c.Peers.Where(p => p.Id != id).ToList());
         return NoContent();
     }
 

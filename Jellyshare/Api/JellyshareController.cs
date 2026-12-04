@@ -90,21 +90,94 @@ public class JellyshareController : ControllerBase
             _logger.LogInformation(ex, "Jellyshare: {Friend} did not accept direct-link registration", friend.Name);
         }
 
-        plugin.Configuration.Friends.Add(friend);
-        plugin.SaveConfiguration();
+        plugin.Mutate(c => c.Friends = c.Friends.Append(friend).ToList());
 
         // Import their library right away instead of waiting for 3am.
         _taskManager.QueueScheduledTask<SyncTask>();
         return Ok(new { friend.Id, friend.Name, Direct = Sharing.DirectRouter.CanLinkDirectly(friend) });
     }
 
-    [HttpDelete("Friends/{id}")]
+    /// <summary>
+    /// Logs in again with a new password, keeping the friend's id, so their movies and episodes
+    /// (and your watched status on them) stay as they are. For when the friend signed out the
+    /// Jellyshare device, changed your password, or the login otherwise stopped working.
+    /// </summary>
+    [HttpPost("Friends/{id}/Reconnect")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public ActionResult RemoveFriend([FromRoute] Guid id)
+    public async Task<ActionResult<object>> Reconnect([FromRoute] Guid id, [FromBody] ReconnectRequest body, CancellationToken cancellationToken)
     {
         var plugin = Plugin.Instance!;
-        plugin.Configuration.Friends.RemoveAll(f => f.Id == id);
-        plugin.SaveConfiguration();
+        var friend = plugin.Configuration.Friends.FirstOrDefault(f => f.Id == id);
+        if (friend is null)
+        {
+            return NotFound();
+        }
+
+        // Log in on a copy, so a failed attempt leaves the saved login alone.
+        var attempt = new FriendServer
+        {
+            Id = friend.Id,
+            Url = friend.Url,
+            Username = string.IsNullOrWhiteSpace(body.Username) ? friend.Username : body.Username.Trim(),
+            CfAccessClientId = friend.CfAccessClientId,
+            CfAccessClientSecret = friend.CfAccessClientSecret,
+        };
+
+        try
+        {
+            await _friendClient.LoginAsync(attempt, body.Password ?? string.Empty, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FriendServerException ex)
+        {
+            return BadRequest(ex.Message);
+        }
+        catch (HttpRequestException ex)
+        {
+            return BadRequest("Could not reach their server: " + ex.Message);
+        }
+
+        try
+        {
+            await _friendClient.RegisterPeerAsync(attempt, _appHost.SystemId, _appHost.FriendlyName, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogInformation(ex, "Jellyshare: {Friend} did not accept direct-link registration", friend.Name);
+        }
+
+        plugin.Mutate(_ =>
+        {
+            friend.Username = attempt.Username;
+            friend.AccessToken = attempt.AccessToken;
+            friend.RemoteUserId = attempt.RemoteUserId;
+            friend.PeerId = attempt.PeerId;
+            friend.PeerSecret = attempt.PeerSecret;
+            friend.LastSyncResult = "Reconnected.";
+        });
+
+        _taskManager.QueueScheduledTask<SyncTask>();
+        return Ok(new { Direct = Sharing.DirectRouter.CanLinkDirectly(friend) });
+    }
+
+    /// <summary>
+    /// Removes a friend: signs out of their server and drops our direct-link registration there
+    /// (best effort), then syncs so their movies and episodes leave your library now.
+    /// </summary>
+    [HttpDelete("Friends/{id}")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public async Task<ActionResult> RemoveFriend([FromRoute] Guid id, CancellationToken cancellationToken)
+    {
+        var plugin = Plugin.Instance!;
+        var friend = plugin.Configuration.Friends.FirstOrDefault(f => f.Id == id);
+        if (friend is null)
+        {
+            return NoContent();
+        }
+
+        plugin.Mutate(c => c.Friends = c.Friends.Where(f => f.Id != id).ToList());
+        await _friendClient.SignOffAsync(friend, cancellationToken).ConfigureAwait(false);
+
+        _taskManager.QueueScheduledTask<SyncTask>();
         return NoContent();
     }
 
@@ -120,8 +193,7 @@ public class JellyshareController : ControllerBase
             return NotFound();
         }
 
-        friend.HideFromNew = hide;
-        plugin.SaveConfiguration();
+        plugin.Mutate(_ => friend.HideFromNew = hide);
         var changed = await _visibility.ApplyAllAsync(cancellationToken).ConfigureAwait(false);
         return Ok(new { Changed = changed });
     }
@@ -131,13 +203,16 @@ public class JellyshareController : ControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult MoveUp([FromRoute] Guid id)
     {
-        var friends = Plugin.Instance!.Configuration.Friends;
-        var i = friends.FindIndex(f => f.Id == id);
-        if (i > 0)
+        Plugin.Instance!.Mutate(c =>
         {
-            (friends[i - 1], friends[i]) = (friends[i], friends[i - 1]);
-            Plugin.Instance.SaveConfiguration();
-        }
+            var friends = c.Friends.ToList();
+            var i = friends.FindIndex(f => f.Id == id);
+            if (i > 0)
+            {
+                (friends[i - 1], friends[i]) = (friends[i], friends[i - 1]);
+                c.Friends = friends;
+            }
+        });
 
         return NoContent();
     }
@@ -202,6 +277,14 @@ public class JellyshareController : ControllerBase
             && !headers.ContainsKey("X-Real-IP")
             && !headers.ContainsKey("Forwarded");
     }
+}
+
+public class ReconnectRequest
+{
+    /// <summary>Gets or sets a different username, if the friend made you a new user. Optional.</summary>
+    public string? Username { get; set; }
+
+    public string? Password { get; set; }
 }
 
 public class AddFriendRequest

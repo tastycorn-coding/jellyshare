@@ -86,6 +86,34 @@ public class FriendClient
     }
 
     /// <summary>
+    /// When removing a friend: drops our direct-link registration on their server and signs out,
+    /// so the access token stops working. Best effort; failures are ignored.
+    /// </summary>
+    public async Task SignOffAsync(FriendServer friend, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(friend.AccessToken))
+        {
+            return;
+        }
+
+        try
+        {
+            if (!string.IsNullOrEmpty(friend.PeerId))
+            {
+                using var unregister = NewRequest(HttpMethod.Delete, friend, "Jellyshare/Peer/" + Uri.EscapeDataString(friend.PeerId), friend.AccessToken);
+                using var _ = await Client().SendAsync(unregister, cancellationToken).ConfigureAwait(false);
+            }
+
+            using var logout = NewRequest(HttpMethod.Post, friend, "Sessions/Logout", friend.AccessToken);
+            using var __ = await Client().SendAsync(logout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            // Their server is offline; the friend can sign out the device on their dashboard.
+        }
+    }
+
+    /// <summary>
     /// Makes sure direct links to this friend work: checks an existing registration, and
     /// registers if there is none or it was revoked. Returns whether direct links are available.
     /// </summary>
@@ -125,7 +153,7 @@ public class FriendClient
             using var response = await Client().SendAsync(request, cancellationToken).ConfigureAwait(false);
             if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
             {
-                throw new FriendServerException("Login expired or was revoked. Remove and re-add this friend.");
+                throw new FriendServerException("Login expired or was revoked. Click Reconnect and enter the password again.");
             }
 
             response.EnsureSuccessStatusCode();
