@@ -21,6 +21,8 @@ Targets Jellyfin 10.11 (.NET 9).
    - The friend's server serves the file only if the signature is valid, the link is under 24 hours old, it was played within the last 2 hours, and the user they made for you can still see the item. The friend can change both times, and can revoke your server on their Jellyshare page, which stops its links at once.
    - Falls back to relaying through your server when the friend doesn't run Jellyshare, their tunnel uses Cloudflare Access (apps can't send its headers), the video has to be converted for the app, or the app is listed under "Apps that always relay".
 
+7. **Recently Added**: each friend has a "Keep out of Recently Added" checkbox. Jellyfin fills "Recently Added" by date added, so Jellyshare sets that friend's movies, shows, seasons and episodes to a date added of 1 January 2000. They still appear everywhere else, but sort last when a library is sorted by date added. Unticking restores the date Jellyshare created each file. New items are handled as Jellyfin adds them, and every sync rechecks existing ones.
+
 If a friend's server is offline during a sync, their files are left in place rather than deleted. A friend's movie or episode is removed when the friend no longer has it, when you get your own copy, or when you remove the friend.
 
 Episodes the friend's server lists as missing (no file), and files that are themselves someone's `.strm`, are skipped.

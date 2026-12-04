@@ -18,6 +18,8 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<FriendClient>();
         serviceCollection.AddSingleton<FriendSyncService>();
         serviceCollection.AddSingleton<DirectLinkTracker>();
+        serviceCollection.AddSingleton<NewMediaVisibility>();
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<NewMediaVisibility>());
         serviceCollection.Configure<MvcOptions>(options =>
         {
             options.Filters.Add<PlaybackInfoFilter>();

@@ -91,6 +91,12 @@ public class FriendServer
 
     public bool Enabled { get; set; } = true;
 
+    /// <summary>
+    /// Gets or sets a value indicating whether this friend's movies and episodes stay out of
+    /// "Recently Added" on the home screen.
+    /// </summary>
+    public bool HideFromNew { get; set; }
+
     public DateTime? LastSync { get; set; }
 
     public string LastSyncResult { get; set; } = string.Empty;

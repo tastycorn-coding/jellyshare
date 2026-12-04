@@ -32,14 +32,16 @@ public class FriendSyncService
     private readonly ILibraryManager _libraryManager;
     private readonly IServerApplicationHost _appHost;
     private readonly FriendClient _friendClient;
+    private readonly NewMediaVisibility _visibility;
     private readonly ILogger<FriendSyncService> _logger;
     private readonly SemaphoreSlim _lock = new(1, 1);
 
-    public FriendSyncService(ILibraryManager libraryManager, IServerApplicationHost appHost, FriendClient friendClient, ILogger<FriendSyncService> logger)
+    public FriendSyncService(ILibraryManager libraryManager, IServerApplicationHost appHost, FriendClient friendClient, NewMediaVisibility visibility, ILogger<FriendSyncService> logger)
     {
         _libraryManager = libraryManager;
         _appHost = appHost;
         _friendClient = friendClient;
+        _visibility = visibility;
         _logger = logger;
     }
 
@@ -122,6 +124,9 @@ public class FriendSyncService
                     parts.Add(string.Format(CultureInfo.InvariantCulture, "{0} episodes ({1} you or a higher friend already have)", r.Kept, r.Duplicates));
                     summary.Changed |= r.Changed;
                 }
+
+                // Items already in the library; new ones are handled as Jellyfin adds them.
+                await _visibility.ApplyAsync(friend, cancellationToken).ConfigureAwait(false);
 
                 friend.LastSync = DateTime.UtcNow;
                 friend.LastSyncResult = "Sharing " + string.Join(", ", parts) + ". "

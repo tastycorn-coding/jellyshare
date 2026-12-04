@@ -27,14 +27,16 @@ public class JellyshareController : ControllerBase
     private readonly FriendSyncService _sync;
     private readonly ITaskManager _taskManager;
     private readonly IServerApplicationHost _appHost;
+    private readonly NewMediaVisibility _visibility;
     private readonly ILogger<JellyshareController> _logger;
 
-    public JellyshareController(FriendClient friendClient, FriendSyncService sync, ITaskManager taskManager, IServerApplicationHost appHost, ILogger<JellyshareController> logger)
+    public JellyshareController(FriendClient friendClient, FriendSyncService sync, ITaskManager taskManager, IServerApplicationHost appHost, NewMediaVisibility visibility, ILogger<JellyshareController> logger)
     {
         _friendClient = friendClient;
         _sync = sync;
         _taskManager = taskManager;
         _appHost = appHost;
+        _visibility = visibility;
         _logger = logger;
     }
 
@@ -97,6 +99,24 @@ public class JellyshareController : ControllerBase
         plugin.Configuration.Friends.RemoveAll(f => f.Id == id);
         plugin.SaveConfiguration();
         return NoContent();
+    }
+
+    /// <summary>Keeps a friend's items out of (or lets them back into) "Recently Added".</summary>
+    [HttpPost("Friends/{id}/HideFromNew")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public async Task<ActionResult<object>> SetHideFromNew([FromRoute] Guid id, [FromQuery] bool hide, CancellationToken cancellationToken)
+    {
+        var plugin = Plugin.Instance!;
+        var friend = plugin.Configuration.Friends.FirstOrDefault(f => f.Id == id);
+        if (friend is null)
+        {
+            return NotFound();
+        }
+
+        friend.HideFromNew = hide;
+        plugin.SaveConfiguration();
+        var changed = await _visibility.ApplyAsync(friend, cancellationToken).ConfigureAwait(false);
+        return Ok(new { Changed = changed });
     }
 
     /// <summary>Moves a friend up in priority (earlier friends win duplicates).</summary>
