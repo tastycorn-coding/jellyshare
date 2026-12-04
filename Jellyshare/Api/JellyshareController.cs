@@ -105,8 +105,10 @@ public class JellyshareController : ControllerBase
     }
 
     /// <summary>
-    /// Streams a friend's movie through this server. Anonymous because Jellyfin and players fetch
-    /// .strm addresses without a login; the signature limits it to items Jellyshare wrote.
+    /// Fetches a friend's movie for this server. The .strm files point here at the loopback address.
+    /// Anonymous because Jellyfin reads .strm addresses without a login. Only requests made on this
+    /// machine are served, and the signature limits a link to the item Jellyshare wrote it for.
+    /// Apps never call this: they stream /Videos/{id}/stream, which Jellyfin relays from here.
     /// </summary>
     [HttpGet("Stream/{friendId}/{itemId}")]
     [HttpHead("Stream/{friendId}/{itemId}")]
@@ -115,7 +117,7 @@ public class JellyshareController : ControllerBase
     {
         var config = Plugin.Instance!.Configuration;
         var friend = config.Friends.FirstOrDefault(f => f.Id == friendId && f.Enabled);
-        if (friend is null || !StreamSigner.Verify(config.SigningSecret, friendId, itemId, sig))
+        if (!IsFromThisMachine(HttpContext) || friend is null || !StreamSigner.Verify(config.SigningSecret, friendId, itemId, sig))
         {
             Response.StatusCode = StatusCodes.Status404NotFound;
             return;
@@ -170,6 +172,26 @@ public class JellyshareController : ControllerBase
                 // Player stopped or seeked; normal.
             }
         }
+    }
+
+    /// <summary>
+    /// True for requests made on this machine (Jellyfin's own relay, ffmpeg, ffprobe).
+    /// cloudflared and reverse proxies usually run on the same machine and also connect from
+    /// loopback, so requests carrying their forwarding headers are refused.
+    /// </summary>
+    private static bool IsFromThisMachine(HttpContext context)
+    {
+        var remote = context.Connection.RemoteIpAddress;
+        if (remote is null || !System.Net.IPAddress.IsLoopback(remote))
+        {
+            return false;
+        }
+
+        var headers = context.Request.Headers;
+        return !headers.ContainsKey("Cf-Connecting-IP")
+            && !headers.ContainsKey("X-Forwarded-For")
+            && !headers.ContainsKey("X-Real-IP")
+            && !headers.ContainsKey("Forwarded");
     }
 }
 

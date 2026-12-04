@@ -13,12 +13,6 @@ public class PluginConfiguration : BasePluginConfiguration
     public string LibraryPath { get; set; } = string.Empty;
 
     /// <summary>
-    /// Gets or sets this server's address as your players reach it, e.g. https://jellyfin.example.com.
-    /// Stream links in the .strm files point here.
-    /// </summary>
-    public string PublicServerUrl { get; set; } = string.Empty;
-
-    /// <summary>
     /// Gets or sets the friends, in priority order: when two friends have the same movie, the first wins.
     /// Your own copy always wins over any friend's.
     /// </summary>

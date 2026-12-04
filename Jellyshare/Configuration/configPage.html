@@ -18,10 +18,6 @@
                     <input is="emby-input" type="text" id="LibraryPath" label="Jellyshare folder" />
                     <div class="fieldDescription">An empty folder Jellyshare manages, e.g. C:\Media\Jellyshare. Add it to a Movies library. Don't put your own files in it.</div>
                 </div>
-                <div class="inputContainer">
-                    <input is="emby-input" type="url" id="PublicServerUrl" label="Your server's address" />
-                    <div class="fieldDescription">How your players reach this server, e.g. https://jellyfin.example.com. Friends' movies stream through this address.</div>
-                </div>
                 <button is="emby-button" type="submit" class="raised button-submit block"><span>Save settings</span></button>
             </form>
 
@@ -101,7 +97,6 @@
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                     page.querySelector('#LibraryPath').value = config.LibraryPath || '';
-                    page.querySelector('#PublicServerUrl').value = config.PublicServerUrl || '';
                     renderFriends(config);
                     Dashboard.hideLoadingMsg();
                 });
@@ -114,7 +109,6 @@
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                     config.LibraryPath = page.querySelector('#LibraryPath').value.trim();
-                    config.PublicServerUrl = page.querySelector('#PublicServerUrl').value.trim();
                     ApiClient.updatePluginConfiguration(pluginId, config).then(Dashboard.processPluginConfigurationUpdateResult);
                 });
             });

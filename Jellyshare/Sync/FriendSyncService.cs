@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.Jellyshare.Configuration;
 using Jellyfin.Plugin.Jellyshare.Remote;
+using MediaBrowser.Controller;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using Microsoft.Extensions.Logging;
@@ -25,13 +26,15 @@ public class FriendSyncService
     public const string MarkerFileName = ".jellyshare";
 
     private readonly ILibraryManager _libraryManager;
+    private readonly IServerApplicationHost _appHost;
     private readonly FriendClient _friendClient;
     private readonly ILogger<FriendSyncService> _logger;
     private readonly SemaphoreSlim _lock = new(1, 1);
 
-    public FriendSyncService(ILibraryManager libraryManager, FriendClient friendClient, ILogger<FriendSyncService> logger)
+    public FriendSyncService(ILibraryManager libraryManager, IServerApplicationHost appHost, FriendClient friendClient, ILogger<FriendSyncService> logger)
     {
         _libraryManager = libraryManager;
+        _appHost = appHost;
         _friendClient = friendClient;
         _logger = logger;
     }
@@ -42,11 +45,14 @@ public class FriendSyncService
         var config = plugin.Configuration;
         var summary = new SyncSummary();
 
-        if (string.IsNullOrWhiteSpace(config.LibraryPath) || string.IsNullOrWhiteSpace(config.PublicServerUrl))
+        if (string.IsNullOrWhiteSpace(config.LibraryPath))
         {
-            summary.Messages.Add("Set the Jellyshare folder and your server's public address first.");
+            summary.Messages.Add("Set the Jellyshare folder first.");
             return summary;
         }
+
+        // Loopback, so Jellyfin reads friends' movies locally rather than out through Cloudflare and back.
+        var streamBase = _appHost.GetLocalApiUrl("127.0.0.1", "http").TrimEnd('/');
 
         await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -102,7 +108,7 @@ public class FriendSyncService
 
                     var folderName = MovieFolderName(movie);
                     wanted.Add(folderName);
-                    if (WriteStrm(Path.Combine(friendDir, folderName), movie, friend, config))
+                    if (WriteStrm(Path.Combine(friendDir, folderName), movie, friend, config, streamBase))
                     {
                         added++;
                     }
@@ -222,7 +228,7 @@ public class FriendSyncService
     }
 
     /// <summary>Writes the .strm only if its content changed. Returns true for a new folder.</summary>
-    private static bool WriteStrm(string movieDir, RemoteItem movie, FriendServer friend, PluginConfiguration config)
+    private static bool WriteStrm(string movieDir, RemoteItem movie, FriendServer friend, PluginConfiguration config, string streamBase)
     {
         var isNew = !Directory.Exists(movieDir);
         Directory.CreateDirectory(movieDir);
@@ -231,7 +237,7 @@ public class FriendSyncService
         var url = string.Format(
             CultureInfo.InvariantCulture,
             "{0}/Jellyshare/Stream/{1:N}/{2}?sig={3}",
-            config.PublicServerUrl.TrimEnd('/'),
+            streamBase,
             friend.Id,
             Uri.EscapeDataString(movie.Id),
             StreamSigner.Sign(config.SigningSecret, friend.Id, movie.Id));
