@@ -15,6 +15,12 @@ Targets Jellyfin 10.11 (.NET 9).
 5. **Playback**: each `.strm` points to `http://127.0.0.1:<port>/Jellyshare/Stream/...?sig=...`, your server's own local address. Apps stream from your server as usual, and your server fetches the file from the friend server-side, without looping out through Cloudflare and back. The friend's login never reaches your apps. The stream endpoint only answers requests made on the server itself (not ones that come in through Cloudflare or a reverse proxy), and the signature limits a link to that one file.
    - Apps built on Jellyfin's web code (web, Android phone, desktop, LG/Samsung TV) would normally try to play a `.strm` address directly. A filter on the playback-info response makes them stream through your server instead.
 
+6. **Direct to friend**: when the friend also runs Jellyshare, apps stream straight from the friend's server and the video never passes through yours.
+   - When you add the friend, your Jellyshare registers with theirs, logged in as the user they made for you, and receives a secret. Each sync checks that registration and redoes it if it was revoked, or if the friend installed Jellyshare since.
+   - When an app asks your server how to play a friend's movie or episode, the answer contains a fresh link: `https://<friend>/Jellyshare/Direct/<peer>/<item>?t=<time>&sig=<signature>`. Apps that use your server's stream address instead (most native TV and phone apps) are redirected to such a link.
+   - The friend's server serves the file only if the signature is valid, the link is under 24 hours old, it was played within the last 2 hours, and the user they made for you can still see the item. The friend can change both times, and can revoke your server on their Jellyshare page, which stops its links at once.
+   - Falls back to relaying through your server when the friend doesn't run Jellyshare, their tunnel uses Cloudflare Access (apps can't send its headers), the video has to be converted for the app, or the app is listed under "Apps that always relay".
+
 If a friend's server is offline during a sync, their files are left in place rather than deleted. A friend's movie or episode is removed when the friend no longer has it, when you get your own copy, or when you remove the friend.
 
 Episodes the friend's server lists as missing (no file), and files that are themselves someone's `.strm`, are skipped.
@@ -43,9 +49,18 @@ Any HTTPS address works. Cloudflare Tunnel is the current plan. If the friend pr
 - **One show, not two**: merging your episodes and a friend's into one show depends on Jellyfin combining same-named shows within a library. Still to be confirmed on a live server.
 - **Large libraries**: every sync fetches the friend's full list. Fine for thousands of episodes; a changes-only sync would help for very large libraries.
 
+- **Direct links and apps**: not yet tested with each Jellyfin app. An app that doesn't follow redirects can be listed under "Apps that always relay".
+
+## Tests
+
+```powershell
+dotnet test
+```
+
+Covers direct-link signing, expiry and idle limits, and stream-address parsing. Runs on .NET 10; the plugin itself targets .NET 9 to match Jellyfin.
+
 ## Not done yet
 
-- **Direct to friend (planned next):** when the friend also runs Jellyshare, apps get a short-lived link straight to the friend's server, so the video skips your server entirely. Links expire after 2 hours without playback or 24 hours in total (both configurable by the friend), and die immediately when the friendship's secret is changed. Apps that don't follow redirects fall back to relaying through your server.
 - Showing a friend's copy as an alternate version of a movie you already own (higher quality, or a fallback when your file is missing)
 - A "Share" page so friends can invite you without making a user by hand
 - Hiding a friend's movies while their server is offline

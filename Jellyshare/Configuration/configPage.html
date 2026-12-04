@@ -22,8 +22,32 @@
                     <input is="emby-input" type="text" id="ShowsLibraryPath" label="Shows folder" />
                     <div class="fieldDescription">A separate empty folder, e.g. C:\Media\Jellyshare\Shows. Add it to the same Shows library as your own TV folder. Friends fill in only the episodes you don't have. Leave blank to skip shows.</div>
                 </div>
+                <div class="checkboxContainer">
+                    <label><input is="emby-checkbox" type="checkbox" id="SendAppsDirect" /><span>Stream straight from friends who run Jellyshare</span></label>
+                    <div class="fieldDescription">Apps get a short-lived link to the friend's server, so the video doesn't pass through yours. Friends without Jellyshare, or behind Cloudflare Access, always relay through your server.</div>
+                </div>
+                <div class="inputContainer">
+                    <input is="emby-input" type="text" id="RelayOnlyApps" label="Apps that always relay (optional)" />
+                    <div class="fieldDescription">Comma-separated app names as Dashboard → Devices shows them, e.g. "Jellyfin Roku". Use for any app that fails to play friends' videos directly.</div>
+                </div>
+
+                <h3 style="margin-top:2em">Sharing your library</h3>
+                <div class="checkboxContainer">
+                    <label><input is="emby-checkbox" type="checkbox" id="AllowDirectLinks" /><span>Let friends' apps stream straight from this server</span></label>
+                    <div class="fieldDescription">Friends' links only open what the user you made for them can see.</div>
+                </div>
+                <div class="inputContainer">
+                    <input is="emby-input" type="number" min="5" id="LinkIdleMinutes" label="Link expires after this many minutes without playing" />
+                </div>
+                <div class="inputContainer">
+                    <input is="emby-input" type="number" min="1" id="LinkMaxHours" label="Link expires after this many hours regardless" />
+                </div>
                 <button is="emby-button" type="submit" class="raised button-submit block"><span>Save settings</span></button>
             </form>
+
+            <h3 style="margin-top:2em">Friends' servers watching your library</h3>
+            <p class="fieldDescription">Revoking stops their direct links at once. To stop sharing entirely, also disable the user you made for them.</p>
+            <div id="PeerList"></div>
 
             <h3 style="margin-top:2em">Friends</h3>
             <p class="fieldDescription">Higher in the list wins when two friends have the same movie.</p>
@@ -90,9 +114,26 @@
                 list.innerHTML = config.Friends.map(function (f, i) {
                     return '<div class="listItem" style="display:flex;gap:1em;align-items:center;padding:.5em 0">'
                         + '<div style="flex:1"><b>' + esc(f.Name) + '</b> <span class="fieldDescription">' + esc(f.Url) + '</span>'
+                        + ' <span class="fieldDescription">· ' + (f.PeerId && !f.CfAccessClientId ? 'streams directly' : 'relays through your server') + '</span>'
                         + '<div class="fieldDescription">' + (f.LastSync ? esc(new Date(f.LastSync).toLocaleString()) + ' — ' + esc(f.LastSyncResult) : 'Not synced yet') + '</div></div>'
                         + (i > 0 ? '<button is="emby-button" type="button" class="raised" data-up="' + f.Id + '">Move up</button>' : '')
                         + '<button is="emby-button" type="button" class="raised" data-remove="' + f.Id + '">Remove</button>'
+                        + '</div>';
+                }).join('');
+            }
+
+            function renderPeers(config) {
+                const list = page.querySelector('#PeerList');
+                if (!config.Peers.length) {
+                    list.innerHTML = '<p>None yet. A friend\'s server appears here when they add you in their Jellyshare.</p>';
+                    return;
+                }
+                list.innerHTML = config.Peers.map(function (p) {
+                    return '<div class="listItem" style="display:flex;gap:1em;align-items:center;padding:.5em 0">'
+                        + '<div style="flex:1"><b>' + esc(p.ServerName || 'Unnamed server') + '</b> <span class="fieldDescription">as user ' + esc(p.UserName) + '</span>'
+                        + '<div class="fieldDescription">Registered ' + esc(new Date(p.Created).toLocaleString())
+                        + (p.LastUsed ? ' · last played ' + esc(new Date(p.LastUsed).toLocaleString()) : '') + '</div></div>'
+                        + '<button is="emby-button" type="button" class="raised" data-revoke="' + p.Id + '">Revoke</button>'
                         + '</div>';
                 }).join('');
             }
@@ -102,7 +143,13 @@
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                     page.querySelector('#LibraryPath').value = config.LibraryPath || '';
                     page.querySelector('#ShowsLibraryPath').value = config.ShowsLibraryPath || '';
+                    page.querySelector('#SendAppsDirect').checked = config.SendAppsDirect;
+                    page.querySelector('#RelayOnlyApps').value = config.RelayOnlyApps || '';
+                    page.querySelector('#AllowDirectLinks').checked = config.AllowDirectLinks;
+                    page.querySelector('#LinkIdleMinutes').value = config.LinkIdleMinutes;
+                    page.querySelector('#LinkMaxHours').value = config.LinkMaxHours;
                     renderFriends(config);
+                    renderPeers(config);
                     Dashboard.hideLoadingMsg();
                 });
             }
@@ -115,6 +162,11 @@
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                     config.LibraryPath = page.querySelector('#LibraryPath').value.trim();
                     config.ShowsLibraryPath = page.querySelector('#ShowsLibraryPath').value.trim();
+                    config.SendAppsDirect = page.querySelector('#SendAppsDirect').checked;
+                    config.RelayOnlyApps = page.querySelector('#RelayOnlyApps').value.trim();
+                    config.AllowDirectLinks = page.querySelector('#AllowDirectLinks').checked;
+                    config.LinkIdleMinutes = Math.max(5, parseInt(page.querySelector('#LinkIdleMinutes').value, 10) || 120);
+                    config.LinkMaxHours = Math.max(1, parseInt(page.querySelector('#LinkMaxHours').value, 10) || 24);
                     ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
                         Dashboard.processPluginConfigurationUpdateResult(result);
                         // Start importing into the (possibly new) folders right away.
@@ -150,6 +202,13 @@
                     call('POST', 'Jellyshare/Friends/' + up.getAttribute('data-up') + '/MoveUp').then(load);
                 } else if (remove && confirm('Remove this friend? Their movies disappear from your library at the next sync.')) {
                     call('DELETE', 'Jellyshare/Friends/' + remove.getAttribute('data-remove')).then(load);
+                }
+            });
+
+            page.querySelector('#PeerList').addEventListener('click', function (e) {
+                const revoke = e.target.closest('[data-revoke]');
+                if (revoke && confirm('Revoke this server? Its direct links stop working immediately.')) {
+                    call('DELETE', 'Jellyshare/Peers/' + revoke.getAttribute('data-revoke')).then(load);
                 }
             });
 

@@ -1,5 +1,5 @@
-using System;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.Jellyshare.Sharing;
 using MediaBrowser.Model.MediaInfo;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -7,26 +7,36 @@ using Microsoft.AspNetCore.Mvc.Filters;
 namespace Jellyfin.Plugin.Jellyshare.Api;
 
 /// <summary>
-/// Friends' movies are .strm files pointing at this server's loopback address, so Jellyfin
-/// reads them locally instead of looping out through Cloudflare and back.
+/// Rewrites the playback-info answer for friends' movies and episodes.
 ///
-/// Apps built on jellyfin-web (web, Android phone, desktop, LG/Samsung TV) play a remote
-/// .strm's address directly, which fails for a loopback address on any other device. Marking
-/// the source as not remote makes them check reachability first and fall back to
-/// /Videos/{id}/stream on this server, which relays it.
-/// Native apps already use /Videos/{id}/stream.
+/// When the app can play the file as is and the friend runs Jellyshare, the source's address
+/// becomes a fresh direct link to the friend, so apps built on jellyfin-web (web, Android phone,
+/// desktop, LG/Samsung TV) stream straight from the friend. Native apps use /Videos/{id}/stream
+/// instead; <see cref="DirectStreamRedirectFilter"/> redirects those.
+///
+/// Otherwise the source keeps its loopback address and is marked as not remote, so jellyfin-web
+/// apps don't try to open 127.0.0.1 themselves and stream through this server instead.
 /// </summary>
 public class PlaybackInfoFilter : IAsyncResultFilter
 {
-    public const string StreamPathMarker = "/Jellyshare/Stream/";
-
     public Task OnResultExecutionAsync(ResultExecutingContext context, ResultExecutionDelegate next)
     {
         if (context.Result is ObjectResult { Value: PlaybackInfoResponse response })
         {
             foreach (var source in response.MediaSources)
             {
-                if (source.Path is not null && source.Path.Contains(StreamPathMarker, StringComparison.OrdinalIgnoreCase))
+                if (!DirectRouter.TryParseStreamPath(source.Path, out _, out _))
+                {
+                    continue;
+                }
+
+                var direct = source.SupportsDirectPlay ? DirectRouter.GetDirectUrl(source.Path, context.HttpContext) : null;
+                if (direct is not null)
+                {
+                    source.Path = direct;
+                    source.IsRemote = true;
+                }
+                else
                 {
                     source.IsRemote = false;
                 }

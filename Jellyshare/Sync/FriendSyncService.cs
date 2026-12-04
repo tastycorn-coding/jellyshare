@@ -3,12 +3,14 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.Jellyshare.Configuration;
 using Jellyfin.Plugin.Jellyshare.Remote;
+using Jellyfin.Plugin.Jellyshare.Sharing;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
@@ -96,6 +98,16 @@ public class FriendSyncService
                     continue;
                 }
 
+                // Direct links: picks up a friend who installed Jellyshare since, or a revoked registration.
+                try
+                {
+                    await _friendClient.EnsurePeerAsync(friend, _appHost.SystemId, _appHost.FriendlyName, cancellationToken).ConfigureAwait(false);
+                }
+                catch (HttpRequestException ex)
+                {
+                    _logger.LogInformation(ex, "Jellyshare: direct-link check with {Friend} failed", friend.Name);
+                }
+
                 var parts = new List<string>();
                 if (movieRoot is not null)
                 {
@@ -112,7 +124,8 @@ public class FriendSyncService
                 }
 
                 friend.LastSync = DateTime.UtcNow;
-                friend.LastSyncResult = "Sharing " + string.Join(", ", parts) + ".";
+                friend.LastSyncResult = "Sharing " + string.Join(", ", parts) + ". "
+                    + (DirectRouter.CanLinkDirectly(friend) ? "Apps stream directly from them." : "Video relays through this server.");
                 summary.Messages.Add($"{friend.Name}: {friend.LastSyncResult}");
 
                 progress?.Report(100.0 * (i + 1) / Math.Max(1, friends.Count));

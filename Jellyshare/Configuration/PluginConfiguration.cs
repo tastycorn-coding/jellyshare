@@ -6,6 +6,8 @@ namespace Jellyfin.Plugin.Jellyshare.Configuration;
 
 public class PluginConfiguration : BasePluginConfiguration
 {
+    // ------------------------------------------------------------ watching friends' libraries
+
     /// <summary>
     /// Gets or sets the folder Jellyshare writes friends' movies into (empty to skip movies).
     /// Add this folder to a Movies library. Jellyshare owns it: don't put your own files here.
@@ -25,11 +27,40 @@ public class PluginConfiguration : BasePluginConfiguration
     public List<FriendServer> Friends { get; set; } = new();
 
     /// <summary>
-    /// Gets or sets the HMAC key for signing stream links. Generated on first run.
+    /// Gets or sets a value indicating whether apps are sent straight to friends who run Jellyshare,
+    /// instead of the video passing through this server.
+    /// </summary>
+    public bool SendAppsDirect { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets app names (as Jellyfin's Dashboard → Devices shows them, comma-separated) that
+    /// always relay through this server, for apps that fail to follow direct links.
+    /// </summary>
+    public string RelayOnlyApps { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the HMAC key for signing this server's internal stream links. Generated on first run.
     /// </summary>
     public string SigningSecret { get; set; } = string.Empty;
+
+    // ------------------------------------------------------------ sharing your library
+
+    /// <summary>
+    /// Gets or sets a value indicating whether friends' servers may send their apps straight here.
+    /// </summary>
+    public bool AllowDirectLinks { get; set; } = true;
+
+    /// <summary>Gets or sets how long a direct link survives without being played.</summary>
+    public int LinkIdleMinutes { get; set; } = 120;
+
+    /// <summary>Gets or sets the hard limit on a direct link's life, however much it is played.</summary>
+    public int LinkMaxHours { get; set; } = 24;
+
+    /// <summary>Gets or sets the friends' servers registered to create direct links to this server.</summary>
+    public List<SharePeer> Peers { get; set; } = new();
 }
 
+/// <summary>A friend whose library you watch.</summary>
 public class FriendServer
 {
     public Guid Id { get; set; } = Guid.NewGuid();
@@ -52,9 +83,38 @@ public class FriendServer
 
     public string CfAccessClientSecret { get; set; } = string.Empty;
 
+    /// <summary>Gets or sets the id the friend's Jellyshare gave this server. Empty if they don't run Jellyshare.</summary>
+    public string PeerId { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the secret for creating direct links to the friend's server.</summary>
+    public string PeerSecret { get; set; } = string.Empty;
+
     public bool Enabled { get; set; } = true;
 
     public DateTime? LastSync { get; set; }
 
     public string LastSyncResult { get; set; } = string.Empty;
+}
+
+/// <summary>A friend's server that watches your library and may create direct links to it.</summary>
+public class SharePeer
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    /// <summary>Gets or sets the local user the friend logs in as. Links only open what this user can see.</summary>
+    public Guid UserId { get; set; }
+
+    public string UserName { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the friend server's own name, as it introduced itself.</summary>
+    public string ServerName { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the friend server's Jellyfin system id, so re-registering replaces the old secret.</summary>
+    public string ServerId { get; set; } = string.Empty;
+
+    public string Secret { get; set; } = string.Empty;
+
+    public DateTime Created { get; set; } = DateTime.UtcNow;
+
+    public DateTime? LastUsed { get; set; }
 }

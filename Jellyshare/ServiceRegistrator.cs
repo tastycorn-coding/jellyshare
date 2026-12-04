@@ -1,6 +1,7 @@
 using System;
 using Jellyfin.Plugin.Jellyshare.Api;
 using Jellyfin.Plugin.Jellyshare.Remote;
+using Jellyfin.Plugin.Jellyshare.Sharing;
 using Jellyfin.Plugin.Jellyshare.Sync;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
@@ -16,6 +17,11 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHttpClient(FriendClient.HttpClientName, c => c.Timeout = TimeSpan.FromMinutes(5));
         serviceCollection.AddSingleton<FriendClient>();
         serviceCollection.AddSingleton<FriendSyncService>();
-        serviceCollection.Configure<MvcOptions>(options => options.Filters.Add<PlaybackInfoFilter>());
+        serviceCollection.AddSingleton<DirectLinkTracker>();
+        serviceCollection.Configure<MvcOptions>(options =>
+        {
+            options.Filters.Add<PlaybackInfoFilter>();
+            options.Filters.Add<DirectStreamRedirectFilter>();
+        });
     }
 }

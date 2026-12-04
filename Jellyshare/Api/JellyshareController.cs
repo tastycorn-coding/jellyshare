@@ -8,6 +8,7 @@ using Jellyfin.Plugin.Jellyshare.Configuration;
 using Jellyfin.Plugin.Jellyshare.Remote;
 using Jellyfin.Plugin.Jellyshare.Sync;
 using MediaBrowser.Common.Api;
+using MediaBrowser.Controller;
 using MediaBrowser.Model.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -25,13 +26,15 @@ public class JellyshareController : ControllerBase
     private readonly FriendClient _friendClient;
     private readonly FriendSyncService _sync;
     private readonly ITaskManager _taskManager;
+    private readonly IServerApplicationHost _appHost;
     private readonly ILogger<JellyshareController> _logger;
 
-    public JellyshareController(FriendClient friendClient, FriendSyncService sync, ITaskManager taskManager, ILogger<JellyshareController> logger)
+    public JellyshareController(FriendClient friendClient, FriendSyncService sync, ITaskManager taskManager, IServerApplicationHost appHost, ILogger<JellyshareController> logger)
     {
         _friendClient = friendClient;
         _sync = sync;
         _taskManager = taskManager;
+        _appHost = appHost;
         _logger = logger;
     }
 
@@ -68,12 +71,22 @@ public class JellyshareController : ControllerBase
             return BadRequest("Could not reach that address: " + ex.Message);
         }
 
+        // If the friend runs Jellyshare too, set up direct links. Failure just means relaying.
+        try
+        {
+            await _friendClient.RegisterPeerAsync(friend, _appHost.SystemId, _appHost.FriendlyName, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogInformation(ex, "Jellyshare: {Friend} did not accept direct-link registration", friend.Name);
+        }
+
         plugin.Configuration.Friends.Add(friend);
         plugin.SaveConfiguration();
 
         // Import their library right away instead of waiting for 3am.
         _taskManager.QueueScheduledTask<SyncTask>();
-        return Ok(new { friend.Id, friend.Name });
+        return Ok(new { friend.Id, friend.Name, Direct = Sharing.DirectRouter.CanLinkDirectly(friend) });
     }
 
     [HttpDelete("Friends/{id}")]

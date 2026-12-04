@@ -58,6 +58,53 @@ public class FriendClient
     }
 
     /// <summary>
+    /// Registers with the friend's Jellyshare for direct links. Returns false if they don't run
+    /// Jellyshare or don't allow direct links; the caller then relays through this server.
+    /// </summary>
+    public async Task<bool> RegisterPeerAsync(FriendServer friend, string serverId, string serverName, CancellationToken cancellationToken)
+    {
+        using var request = NewRequest(HttpMethod.Post, friend, "Jellyshare/Peer/Register", friend.AccessToken);
+        request.Content = JsonContent.Create(new { ServerId = serverId, ServerName = serverName });
+
+        using var response = await Client().SendAsync(request, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            friend.PeerId = string.Empty;
+            friend.PeerSecret = string.Empty;
+            return false;
+        }
+
+        var result = await response.Content.ReadFromJsonAsync<RegisterResult>(JsonOptions, cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(result?.PeerId) || string.IsNullOrEmpty(result.Secret))
+        {
+            return false;
+        }
+
+        friend.PeerId = result.PeerId;
+        friend.PeerSecret = result.Secret;
+        return true;
+    }
+
+    /// <summary>
+    /// Makes sure direct links to this friend work: checks an existing registration, and
+    /// registers if there is none or it was revoked. Returns whether direct links are available.
+    /// </summary>
+    public async Task<bool> EnsurePeerAsync(FriendServer friend, string serverId, string serverName, CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrEmpty(friend.PeerId))
+        {
+            using var request = NewRequest(HttpMethod.Get, friend, "Jellyshare/Peer/" + Uri.EscapeDataString(friend.PeerId), friend.AccessToken);
+            using var response = await Client().SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode)
+            {
+                return true;
+            }
+        }
+
+        return await RegisterPeerAsync(friend, serverId, serverName, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Lists every item of one type (Movie, Series, Episode) the friend's user can see.
     /// </summary>
     public async Task<List<RemoteItem>> GetItemsAsync(FriendServer friend, string itemType, CancellationToken cancellationToken)
@@ -153,6 +200,13 @@ public class FriendClient
     private sealed class AuthUser
     {
         public string? Id { get; set; }
+    }
+
+    private sealed class RegisterResult
+    {
+        public string? PeerId { get; set; }
+
+        public string? Secret { get; set; }
     }
 
     private sealed class ItemsResult

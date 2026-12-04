@@ -1,3 +1,4 @@
 <Solution>
+  <Project Path="Jellyshare.Tests/Jellyshare.Tests.csproj" />
   <Project Path="Jellyshare/Jellyshare.csproj" />
 </Solution>
