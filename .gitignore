@@ -480,3 +480,6 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# Release zips (uploaded to GitHub releases, not committed)
+dist/

@@ -54,7 +54,25 @@ If a friend's server is offline during a sync, their files are left in place rat
 
 Episodes the friend's server lists as missing (no file), and files that are themselves someone's `.strm`, are skipped.
 
-## Install (local server)
+## Install from the plugin catalog (recommended for friends)
+
+1. In Jellyfin, open **Dashboard → Plugins → Repositories** (in 10.11: **Dashboard → Plugins → Manage repositories**) and add:
+   - Name: `Jellyshare`
+   - URL: `https://raw.githubusercontent.com/tastycorn-coding/jellyshare/main/manifest.json`
+2. Open **Catalog**, find **Jellyshare** under General, and install it.
+3. Restart Jellyfin.
+
+Updates then appear in the catalog like any other plugin's.
+
+## Releasing a new version
+
+```powershell
+.\release.ps1 -Version 0.2.0 -Changelog "What changed"
+```
+
+The script sets the version, builds, zips the plugin into `dist\`, and adds the version to `manifest.json`. It then prints the two commands that publish the release (`git push` for the manifest, and `gh release create` for the zip).
+
+## Install (local server, for development)
 
 ```powershell
 .\install.ps1

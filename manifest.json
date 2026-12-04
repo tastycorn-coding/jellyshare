@@ -1,0 +1,20 @@
+[
+    {
+        "guid":  "021fc646-f5ff-40e0-8ae5-47244aeee83b",
+        "name":  "Jellyshare",
+        "description":  "Watch friends\u0027 Jellyfin libraries from your own server.",
+        "overview":  "Bring friends\u0027 movies and shows into your Jellyfin library.",
+        "owner":  "tastycorn-coding",
+        "category":  "General",
+        "versions":  [
+                         {
+                             "version":  "0.1.0.0",
+                             "changelog":  "First release: friends\u0027 movies and shows, direct links, friends of friends.",
+                             "targetAbi":  "10.11.0.0",
+                             "sourceUrl":  "https://github.com/tastycorn-coding/jellyshare/releases/download/v0.1.0/jellyshare_0.1.0.0.zip",
+                             "checksum":  "386c16fdfbc1a74465340daedced2ce9",
+                             "timestamp":  "2026-12-04T19:38:22Z"
+                         }
+                     ]
+    }
+]
