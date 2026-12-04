@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -28,13 +28,13 @@ public class StrmFiles
     /// Writes one friend's planned movies into their folder and removes the rest.
     /// Changed movie folders are added to <paramref name="changedFolders"/>.
     /// </summary>
-    public void WriteMovies(string friendDir, Dictionary<string, string> wanted, Func<string, string> urlFor, ISet<string> changedFolders)
+    public void WriteMovies(string friendDir, Dictionary<string, MovieSource> wanted, Func<MovieSource, string> urlFor, ISet<string> changedFolders)
     {
-        foreach (var (folderName, itemId) in wanted)
+        foreach (var (folderName, source) in wanted)
         {
             var movieDir = Path.Combine(friendDir, folderName);
             var changed = EnsureMarkedFolder(movieDir);
-            changed |= WriteStrm(Path.Combine(movieDir, folderName + ".strm"), urlFor(itemId));
+            changed |= WriteStrm(Path.Combine(movieDir, folderName + ".strm"), urlFor(source));
             if (changed)
             {
                 changedFolders.Add(movieDir);
@@ -72,7 +72,7 @@ public class StrmFiles
     /// <paramref name="keepFilesOf"/> says to keep (enabled but unreachable this sync) stay, so an
     /// offline friend's episodes don't vanish.
     /// </summary>
-    public void WriteShows(string showRoot, ShowPlan plan, Func<FriendServer, string, string> urlFor, Func<Guid, bool> keepFilesOf, ISet<string> changedFolders)
+    public void WriteShows(string showRoot, ShowPlan plan, Func<EpisodeSource, string> urlFor, Func<Guid, bool> keepFilesOf, ISet<string> changedFolders)
     {
         foreach (var (showFolder, files) in plan.Shows)
         {
@@ -80,7 +80,7 @@ public class StrmFiles
             var changed = EnsureMarkedFolder(showDir);
             foreach (var (relative, source) in files)
             {
-                changed |= WriteStrm(Path.Combine(showDir, relative), urlFor(source.Friend, source.ItemId));
+                changed |= WriteStrm(Path.Combine(showDir, relative), urlFor(source));
             }
 
             if (changed)

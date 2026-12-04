@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -51,24 +51,31 @@ public class SyncPlannerTests
         LocationType = location,
     };
 
+    private static Dictionary<string, MovieSource> PlanMovies(IEnumerable<RemoteItem> movies, HashSet<string> claimed, out int dups, bool viaFriend = false)
+    {
+        var wanted = new Dictionary<string, MovieSource>(StringComparer.OrdinalIgnoreCase);
+        SyncPlanner.PlanMovies(movies, claimed, wanted, out dups, viaFriend);
+        return wanted;
+    }
+
     // ---------------------------------------------------------------- movies
 
     [Fact]
     public void Movies_you_own_are_skipped()
     {
         var claimed = new HashSet<string>(SyncPlanner.TitleKeys("603", null, null, "The Matrix", 1999));
-        var wanted = SyncPlanner.PlanMovies(new[] { Movie("a1", "The Matrix", 1999, tmdb: "603"), Movie("a2", "Heat", 1995, tmdb: "949") }, claimed, out var dups);
+        var wanted = PlanMovies(new[] { Movie("a1", "The Matrix", 1999, tmdb: "603"), Movie("a2", "Heat", 1995, tmdb: "949") }, claimed, out var dups);
 
         Assert.Equal(1, dups);
-        Assert.Equal(new[] { "a2" }, wanted.Values);
+        Assert.Equal(new[] { "a2" }, wanted.Values.Select(v => v.ItemId));
     }
 
     [Fact]
     public void Higher_friend_wins_a_movie_matched_by_any_id()
     {
         var claimed = new HashSet<string>();
-        var alice = SyncPlanner.PlanMovies(new[] { Movie("a1", "Heat", 1995, tmdb: "949") }, claimed, out _);
-        var bob = SyncPlanner.PlanMovies(new[] { Movie("b1", "Heat", 1995, tmdb: "949", imdb: "tt0113277") }, claimed, out var dups);
+        var alice = PlanMovies(new[] { Movie("a1", "Heat", 1995, tmdb: "949") }, claimed, out _);
+        var bob = PlanMovies(new[] { Movie("b1", "Heat", 1995, tmdb: "949", imdb: "tt0113277") }, claimed, out var dups);
 
         Assert.Single(alice);
         Assert.Empty(bob);
@@ -78,7 +85,7 @@ public class SyncPlannerTests
     [Fact]
     public void Movie_folder_carries_the_tmdb_tag()
     {
-        var wanted = SyncPlanner.PlanMovies(new[] { Movie("a1", "Heat", 1995, tmdb: "949") }, new HashSet<string>(), out _);
+        var wanted = PlanMovies(new[] { Movie("a1", "Heat", 1995, tmdb: "949") }, new HashSet<string>(), out _);
         Assert.Equal("Heat (1995) [tmdbid-949]", wanted.Keys.Single());
     }
 
@@ -90,7 +97,7 @@ public class SyncPlannerTests
         var theirStrm = Movie("a2", "Alien", 1979, tmdb: "348");
         theirStrm.Path = "/media/Jellyshare/Alien.strm";
 
-        var wanted = SyncPlanner.PlanMovies(new[] { missing, theirStrm }, new HashSet<string>(), out _);
+        var wanted = PlanMovies(new[] { missing, theirStrm }, new HashSet<string>(), out _);
         Assert.Empty(wanted);
     }
 

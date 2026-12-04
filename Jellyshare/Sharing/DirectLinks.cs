@@ -9,43 +9,46 @@ using Jellyfin.Plugin.Jellyshare.Configuration;
 namespace Jellyfin.Plugin.Jellyshare.Sharing;
 
 /// <summary>
-/// Direct links: /Jellyshare/Direct/{peerId}/{itemId}?t={unix seconds}&amp;sig={hmac}.
+/// Direct links: /Jellyshare/Direct/{peerId}/{itemId}?t={unix seconds}[&amp;r=1]&amp;sig={hmac}.
 /// The watching server creates them with the peer secret; the sharing server checks them.
+/// r=1 marks a link passed on to a friend of a friend; the owner only honours it if they allow that.
 /// </summary>
 public static class DirectLinks
 {
     /// <summary>Allowed clock difference between the two servers.</summary>
     private static readonly TimeSpan ClockSkew = TimeSpan.FromMinutes(5);
 
-    public static string Create(FriendServer friend, string remoteItemId, DateTimeOffset now)
+    public static string Create(FriendServer friend, string remoteItemId, DateTimeOffset now, bool reshare = false)
     {
         var t = now.ToUnixTimeSeconds();
         return string.Format(
             CultureInfo.InvariantCulture,
-            "{0}/Jellyshare/Direct/{1}/{2}?t={3}&sig={4}",
+            "{0}/Jellyshare/Direct/{1}/{2}?t={3}{4}&sig={5}",
             friend.Url.TrimEnd('/'),
             Uri.EscapeDataString(friend.PeerId),
             Uri.EscapeDataString(remoteItemId),
             t,
-            Sign(friend.PeerSecret, friend.PeerId, remoteItemId, t));
+            reshare ? "&r=1" : string.Empty,
+            Sign(friend.PeerSecret, friend.PeerId, remoteItemId, t, reshare));
     }
 
-    public static string Sign(string secret, string peerId, string itemId, long t)
+    public static string Sign(string secret, string peerId, string itemId, long t, bool reshare = false)
     {
         using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(secret));
         var hash = hmac.ComputeHash(Encoding.UTF8.GetBytes(
-            peerId.ToLowerInvariant() + "|" + itemId.ToLowerInvariant() + "|" + t.ToString(CultureInfo.InvariantCulture)));
+            peerId.ToLowerInvariant() + "|" + itemId.ToLowerInvariant() + "|" + t.ToString(CultureInfo.InvariantCulture)
+            + (reshare ? "|r" : string.Empty)));
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
-    public static bool SignatureMatches(string secret, string peerId, string itemId, long t, string? sig)
+    public static bool SignatureMatches(string secret, string peerId, string itemId, long t, string? sig, bool reshare = false)
     {
         if (string.IsNullOrEmpty(sig) || string.IsNullOrEmpty(secret))
         {
             return false;
         }
 
-        var expected = Encoding.ASCII.GetBytes(Sign(secret, peerId, itemId, t));
+        var expected = Encoding.ASCII.GetBytes(Sign(secret, peerId, itemId, t, reshare));
         return CryptographicOperations.FixedTimeEquals(expected, Encoding.ASCII.GetBytes(sig.ToLowerInvariant()));
     }
 

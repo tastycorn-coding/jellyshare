@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -19,12 +19,15 @@ public static class SyncPlanner
     // ---------------------------------------------------------------- movies
 
     /// <summary>
-    /// Plans one friend's movies. Returns movie folder name -> the friend's item id.
+    /// Plans one friend's movies into <paramref name="wanted"/> (movie folder name -> source).
+    /// <paramref name="viaFriend"/> marks movies the friend passes on from their own friends;
+    /// plan those after every direct friend, so direct friends win.
+    /// Returns how many were added.
     /// </summary>
-    public static Dictionary<string, string> PlanMovies(IEnumerable<RemoteItem> movies, HashSet<string> claimed, out int duplicates)
+    public static int PlanMovies(IEnumerable<RemoteItem> movies, HashSet<string> claimed, Dictionary<string, MovieSource> wanted, out int duplicates, bool viaFriend = false)
     {
         duplicates = 0;
-        var wanted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var added = 0;
 
         foreach (var movie in movies.Where(IsPlayableRemote))
         {
@@ -36,13 +39,14 @@ public static class SyncPlanner
             }
 
             var folderName = TitleFolderName(movie.Name, movie.ProductionYear, movie.GetProviderId("Tmdb"), null, movie.GetProviderId("Imdb"));
-            if (wanted.TryAdd(folderName, movie.Id))
+            if (wanted.TryAdd(folderName, new MovieSource(movie.Id, viaFriend)))
             {
                 claimed.UnionWith(keys);
+                added++;
             }
         }
 
-        return wanted;
+        return added;
     }
 
     // ---------------------------------------------------------------- shows
@@ -50,7 +54,7 @@ public static class SyncPlanner
     /// <summary>
     /// Adds one friend's wanted episodes to <paramref name="plan"/>. Returns how many were added.
     /// </summary>
-    public static int PlanEpisodes(IEnumerable<RemoteItem> series, IEnumerable<RemoteItem> episodes, HashSet<string> claimed, FriendServer friend, ShowPlan plan, out int duplicates)
+    public static int PlanEpisodes(IEnumerable<RemoteItem> series, IEnumerable<RemoteItem> episodes, HashSet<string> claimed, FriendServer friend, ShowPlan plan, out int duplicates, bool viaFriend = false)
     {
         duplicates = 0;
         var added = 0;
@@ -85,7 +89,7 @@ public static class SyncPlanner
 
             var showFolder = plan.FolderFor(seriesKeys, () => TitleFolderName(show.Name, show.ProductionYear, show.GetProviderId("Tmdb"), show.GetProviderId("Tvdb"), show.GetProviderId("Imdb")));
             var relative = Path.Combine(SeasonFolderName(episode.ParentIndexNumber.Value), EpisodeFileName(show.Name, episode) + ".strm");
-            if (!plan.TryAdd(showFolder, relative, friend, episode.Id))
+            if (!plan.TryAdd(showFolder, relative, friend, episode.Id, viaFriend))
             {
                 continue; // same file already planned (a duplicate on their own server)
             }
@@ -143,7 +147,7 @@ public static class SyncPlanner
     }
 
     /// <summary>
-    /// Keys for an episode: every show key × every episode number it covers, plus the episode's own ids.
+    /// Keys for an episode: every show key Ã— every episode number it covers, plus the episode's own ids.
     /// A double episode (E01-E02) claims both numbers, so neither half is imported separately.
     /// </summary>
     public static List<string> EpisodeKeys(List<string> seriesKeys, int season, int episode, int? episodeEnd, string? tvdb, string? imdb)
@@ -203,15 +207,19 @@ public static class SyncPlanner
         return sb.ToString();
     }
 
-    /// <summary>The loopback address a .strm holds.</summary>
-    public static string StrmUrl(string streamBase, FriendServer friend, string remoteItemId, string signingSecret) =>
+    /// <summary>
+    /// The loopback address a .strm holds. Friend-of-a-friend items carry via=1, so this server
+    /// never passes them on again.
+    /// </summary>
+    public static string StrmUrl(string streamBase, FriendServer friend, string remoteItemId, string signingSecret, bool viaFriend = false) =>
         string.Format(
             CultureInfo.InvariantCulture,
-            "{0}/Jellyshare/Stream/{1:N}/{2}?sig={3}",
+            "{0}/Jellyshare/Stream/{1:N}/{2}?sig={3}{4}",
             streamBase,
             friend.Id,
             Uri.EscapeDataString(remoteItemId),
-            StreamSigner.Sign(signingSecret, friend.Id, remoteItemId));
+            StreamSigner.Sign(signingSecret, friend.Id, remoteItemId),
+            viaFriend ? "&" + Sharing.ReshareRules.ViaFriendFlag : string.Empty);
 
     public static string SafeName(string? name)
     {
@@ -221,8 +229,11 @@ public static class SyncPlanner
     }
 }
 
-/// <summary>A planned episode file: which friend's item it plays.</summary>
-public sealed record EpisodeSource(FriendServer Friend, string ItemId);
+/// <summary>A planned movie: the friend's item id, and whether it comes from their friend.</summary>
+public sealed record MovieSource(string ItemId, bool ViaFriend);
+
+/// <summary>A planned episode file: which friend's item it plays, and whether it comes from their friend.</summary>
+public sealed record EpisodeSource(FriendServer Friend, string ItemId, bool ViaFriend);
 
 /// <summary>Show folder -> (path inside the show -> which friend's episode).</summary>
 public sealed class ShowPlan
@@ -246,7 +257,7 @@ public sealed class ShowPlan
         return folder;
     }
 
-    public bool TryAdd(string showFolder, string relative, FriendServer friend, string itemId)
+    public bool TryAdd(string showFolder, string relative, FriendServer friend, string itemId, bool viaFriend = false)
     {
         if (!Shows.TryGetValue(showFolder, out var files))
         {
@@ -254,6 +265,6 @@ public sealed class ShowPlan
             Shows[showFolder] = files;
         }
 
-        return files.TryAdd(relative, new EpisodeSource(friend, itemId));
+        return files.TryAdd(relative, new EpisodeSource(friend, itemId, viaFriend));
     }
 }

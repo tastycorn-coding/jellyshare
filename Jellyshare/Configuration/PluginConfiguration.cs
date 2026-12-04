@@ -97,6 +97,21 @@ public class FriendServer
     /// </summary>
     public bool HideFromNew { get; set; }
 
+    /// <summary>
+    /// Gets or sets a value indicating whether to also import the libraries this friend passes on
+    /// from their own friends (when they and those friends allow it).
+    /// </summary>
+    public bool IncludeFriendsOfFriends { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether this friend lets you pass their library on to your
+    /// friends. Set by their server; you can't change it.
+    /// </summary>
+    public bool AllowsReshare { get; set; }
+
+    /// <summary>Gets or sets whether their server offered friends-of-friends libraries at the last sync.</summary>
+    public bool OffersFriendsOfFriends { get; set; }
+
     public DateTime? LastSync { get; set; }
 
     public string LastSyncResult { get; set; } = string.Empty;
@@ -119,6 +134,18 @@ public class SharePeer
     public string ServerId { get; set; } = string.Empty;
 
     public string Secret { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether this friend may pass your library on to their own
+    /// friends (one step: never further). Off by default.
+    /// </summary>
+    public bool AllowReshare { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether this friend also gets the libraries your other
+    /// friends let you pass on. Off by default.
+    /// </summary>
+    public bool ShareFriendsLibraries { get; set; }
 
     public DateTime Created { get; set; } = DateTime.UtcNow;
 

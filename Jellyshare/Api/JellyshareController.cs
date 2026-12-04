@@ -198,6 +198,23 @@ public class JellyshareController : ControllerBase
         return Ok(new { Changed = changed });
     }
 
+    /// <summary>Whether to also import what this friend passes on from their friends.</summary>
+    [HttpPost("Friends/{id}/IncludeFriendsOfFriends")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult SetIncludeFriendsOfFriends([FromRoute] Guid id, [FromQuery] bool include)
+    {
+        var plugin = Plugin.Instance!;
+        var friend = plugin.Configuration.Friends.FirstOrDefault(f => f.Id == id);
+        if (friend is null)
+        {
+            return NotFound();
+        }
+
+        plugin.Mutate(_ => friend.IncludeFriendsOfFriends = include);
+        _taskManager.QueueScheduledTask<SyncTask>();
+        return NoContent();
+    }
+
     /// <summary>Moves a friend up in priority (earlier friends win duplicates).</summary>
     [HttpPost("Friends/{id}/MoveUp")]
     [Authorize(Policy = Policies.RequiresElevation)]

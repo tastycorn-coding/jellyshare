@@ -108,9 +108,10 @@ public class FriendSyncService
             var changedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var unreachable = new HashSet<Guid>();
             var showPlan = new ShowPlan();
-            var results = new Dictionary<Guid, string>();
+            var moviePlans = new Dictionary<Guid, Dictionary<string, MovieSource>>();
+            var counts = new Dictionary<Guid, Counts>();
 
-            // Apply priority strictly in list order.
+            // Pass 1: direct friends, strictly in list order.
             for (var i = 0; i < friends.Count; i++)
             {
                 var friend = friends[i];
@@ -119,28 +120,59 @@ public class FriendSyncService
                 {
                     // Offline friend: leave their existing files alone rather than wiping them.
                     unreachable.Add(friend.Id);
-                    results[friend.Id] = "Could not reach server: " + catalog.Error;
-                    summary.Messages.Add($"{friend.Name}: could not reach server ({catalog.Error})");
                     continue;
                 }
 
-                var parts = new List<string>();
+                var c = counts[friend.Id] = new Counts();
+                moviePlans[friend.Id] = new Dictionary<string, MovieSource>(StringComparer.OrdinalIgnoreCase);
                 if (movieRoot is not null)
                 {
-                    var wanted = SyncPlanner.PlanMovies(catalog.Movies, claimedMovies, out var duplicates);
-                    _files.WriteMovies(Path.Combine(movieRoot, friend.Id.ToString("N")), wanted, id => SyncPlanner.StrmUrl(streamBase, friend, id, secret), changedFolders);
-                    parts.Add(string.Format(CultureInfo.InvariantCulture, "{0} movies ({1} you or a higher friend already have)", wanted.Count, duplicates));
+                    c.Movies = SyncPlanner.PlanMovies(catalog.Movies, claimedMovies, moviePlans[friend.Id], out c.Duplicates);
                 }
 
                 if (showRoot is not null)
                 {
-                    var added = SyncPlanner.PlanEpisodes(catalog.Series, catalog.Episodes, claimedEpisodes, friend, showPlan, out var duplicates);
-                    parts.Add(string.Format(CultureInfo.InvariantCulture, "{0} episodes ({1} you or a higher friend already have)", added, duplicates));
+                    c.Episodes = SyncPlanner.PlanEpisodes(catalog.Series, catalog.Episodes, claimedEpisodes, friend, showPlan, out var d);
+                    c.Duplicates += d;
+                }
+            }
+
+            // Pass 2: what friends pass on from their friends, after every direct friend.
+            for (var i = 0; i < friends.Count; i++)
+            {
+                var friend = friends[i];
+                var catalog = catalogs[i];
+                if (catalog.Error is not null || catalog.Reshared is not { } re)
+                {
+                    continue;
                 }
 
-                results[friend.Id] = "Sharing " + string.Join(", ", parts) + ". "
-                    + (DirectRouter.CanLinkDirectly(friend) ? "Apps stream directly from them." : "Video relays through this server.");
-                summary.Messages.Add($"{friend.Name}: {results[friend.Id]}");
+                var c = counts[friend.Id];
+                if (movieRoot is not null)
+                {
+                    c.ViaMovies = SyncPlanner.PlanMovies(re.Movies, claimedMovies, moviePlans[friend.Id], out var d, viaFriend: true);
+                    c.Duplicates += d;
+                }
+
+                if (showRoot is not null)
+                {
+                    c.ViaEpisodes = SyncPlanner.PlanEpisodes(re.Series, re.Episodes, claimedEpisodes, friend, showPlan, out var d, viaFriend: true);
+                    c.Duplicates += d;
+                }
+            }
+
+            if (movieRoot is not null)
+            {
+                foreach (var friend in friends.Where(f => !unreachable.Contains(f.Id)))
+                {
+                    _files.WriteMovies(
+                        Path.Combine(movieRoot, friend.Id.ToString("N")),
+                        moviePlans[friend.Id],
+                        s => SyncPlanner.StrmUrl(streamBase, friend, s.ItemId, secret, s.ViaFriend),
+                        changedFolders);
+                }
+
+                _files.RemoveDepartedFriends(movieRoot, friends, changedFolders);
             }
 
             if (showRoot is not null)
@@ -148,14 +180,19 @@ public class FriendSyncService
                 _files.WriteShows(
                     showRoot,
                     showPlan,
-                    (friend, id) => SyncPlanner.StrmUrl(streamBase, friend, id, secret),
+                    s => SyncPlanner.StrmUrl(streamBase, s.Friend, s.ItemId, secret, s.ViaFriend),
                     owner => unreachable.Contains(owner),
                     changedFolders);
             }
 
-            if (movieRoot is not null)
+            var results = new Dictionary<Guid, string>();
+            for (var i = 0; i < friends.Count; i++)
             {
-                _files.RemoveDepartedFriends(movieRoot, friends, changedFolders);
+                var friend = friends[i];
+                results[friend.Id] = catalogs[i].Error is { } error
+                    ? "Could not reach server: " + error
+                    : counts[friend.Id].Describe(movieRoot is not null, showRoot is not null, catalogs[i].Reshared is not null, friend);
+                summary.Messages.Add($"{friend.Name}: {results[friend.Id]}");
             }
 
             progress?.Report(80);
@@ -163,12 +200,14 @@ public class FriendSyncService
             var now = DateTime.UtcNow;
             plugin.Mutate(_ =>
             {
-                foreach (var friend in friends)
+                for (var i = 0; i < friends.Count; i++)
                 {
+                    var friend = friends[i];
                     friend.LastSyncResult = results.GetValueOrDefault(friend.Id, friend.LastSyncResult);
                     if (!unreachable.Contains(friend.Id))
                     {
                         friend.LastSync = now;
+                        friend.OffersFriendsOfFriends = catalogs[i].Reshared is not null;
                     }
                 }
             });
@@ -202,9 +241,12 @@ public class FriendSyncService
             var seriesTask = shows ? _friendClient.GetItemsAsync(friend, "Series", cancellationToken) : Task.FromResult(new List<RemoteItem>());
             var episodeTask = shows ? _friendClient.GetItemsAsync(friend, "Episode", cancellationToken) : Task.FromResult(new List<RemoteItem>());
 
+            var reshared = FetchResharedAsync(friend, movies, shows, cancellationToken);
+
             catalog.Movies = await movieTask.ConfigureAwait(false);
             catalog.Series = await seriesTask.ConfigureAwait(false);
             catalog.Episodes = await episodeTask.ConfigureAwait(false);
+            catalog.Reshared = await reshared.ConfigureAwait(false);
             await peer.ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -214,6 +256,41 @@ public class FriendSyncService
         }
 
         return catalog;
+    }
+
+    /// <summary>
+    /// What this friend passes on from their own friends, or null if they don't offer it to us
+    /// (or we turned it off). Problems here never fail the friend's sync.
+    /// </summary>
+    private async Task<FriendCatalog?> FetchResharedAsync(FriendServer friend, bool movies, bool shows, CancellationToken cancellationToken)
+    {
+        if (!friend.IncludeFriendsOfFriends)
+        {
+            return null;
+        }
+
+        try
+        {
+            var none = Task.FromResult<List<RemoteItem>?>(new List<RemoteItem>());
+            var movieTask = movies ? _friendClient.GetResharedItemsAsync(friend, "Movie", cancellationToken) : none;
+            var seriesTask = shows ? _friendClient.GetResharedItemsAsync(friend, "Series", cancellationToken) : none;
+            var episodeTask = shows ? _friendClient.GetResharedItemsAsync(friend, "Episode", cancellationToken) : none;
+
+            var m = await movieTask.ConfigureAwait(false);
+            var s = await seriesTask.ConfigureAwait(false);
+            var e = await episodeTask.ConfigureAwait(false);
+            if (m is null || s is null || e is null)
+            {
+                return null;
+            }
+
+            return new FriendCatalog { Movies = m, Series = s, Episodes = e };
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException)
+        {
+            _logger.LogInformation(ex, "Jellyshare: friends-of-friends list from {Friend} failed", friend.Name);
+            return null;
+        }
     }
 
     /// <summary>Picks up a friend who installed Jellyshare since, or a revoked registration.</summary>
@@ -234,12 +311,13 @@ public class FriendSyncService
             };
             await _friendClient.EnsurePeerAsync(probe, _appHost.SystemId, _appHost.FriendlyName, cancellationToken).ConfigureAwait(false);
 
-            if (probe.PeerId != friend.PeerId || probe.PeerSecret != friend.PeerSecret)
+            if (probe.PeerId != friend.PeerId || probe.PeerSecret != friend.PeerSecret || probe.AllowsReshare != friend.AllowsReshare)
             {
                 Plugin.Instance!.Mutate(_ =>
                 {
                     friend.PeerId = probe.PeerId;
                     friend.PeerSecret = probe.PeerSecret;
+                    friend.AllowsReshare = probe.AllowsReshare;
                 });
             }
         }
@@ -343,7 +421,42 @@ public class FriendSyncService
 
         public List<RemoteItem> Episodes { get; set; } = new();
 
+        /// <summary>Gets or sets what they pass on from their friends; null if not offered.</summary>
+        public FriendCatalog? Reshared { get; set; }
+
         public string? Error { get; set; }
+    }
+
+    private sealed class Counts
+    {
+        public int Movies;
+        public int Episodes;
+        public int ViaMovies;
+        public int ViaEpisodes;
+        public int Duplicates;
+
+        public string Describe(bool movies, bool shows, bool offersFriendsOfFriends, FriendServer friend)
+        {
+            var parts = new List<string>();
+            if (movies)
+            {
+                parts.Add(Movies + " movies");
+            }
+
+            if (shows)
+            {
+                parts.Add(Episodes + " episodes");
+            }
+
+            var text = "Sharing " + string.Join(", ", parts);
+            if (offersFriendsOfFriends)
+            {
+                text += string.Format(CultureInfo.InvariantCulture, ", plus {0} movies and {1} episodes from their friends", ViaMovies, ViaEpisodes);
+            }
+
+            return text + string.Format(CultureInfo.InvariantCulture, " ({0} skipped: you or a higher friend already have them). ", Duplicates)
+                + (DirectRouter.CanLinkDirectly(friend) ? "Apps stream directly from them." : "Video relays through this server.");
+        }
     }
 }
 

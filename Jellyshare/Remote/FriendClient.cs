@@ -18,6 +18,8 @@ public class FriendClient
 {
     public const string HttpClientName = "Jellyshare";
 
+    public const string StreamClientName = "JellyshareStream";
+
     private const string ClientVersion = "0.1.0";
     private const int PageSize = 1000;
 
@@ -82,6 +84,7 @@ public class FriendClient
 
         friend.PeerId = result.PeerId;
         friend.PeerSecret = result.Secret;
+        friend.AllowsReshare = result.AllowReshare;
         return true;
     }
 
@@ -125,11 +128,31 @@ public class FriendClient
             using var response = await Client().SendAsync(request, cancellationToken).ConfigureAwait(false);
             if (response.IsSuccessStatusCode)
             {
+                var status = await response.Content.ReadFromJsonAsync<PeerStatusResult>(JsonOptions, cancellationToken).ConfigureAwait(false);
+                friend.AllowsReshare = status?.AllowReshare ?? false;
                 return true;
             }
         }
 
+        friend.AllowsReshare = false;
         return await RegisterPeerAsync(friend, serverId, serverName, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Friends of friends: the items this friend passes on from their own friends.
+    /// Returns null if they don't offer that to us (or don't run Jellyshare).
+    /// </summary>
+    public async Task<List<RemoteItem>?> GetResharedItemsAsync(FriendServer friend, string itemType, CancellationToken cancellationToken)
+    {
+        using var request = NewRequest(HttpMethod.Get, friend, "Jellyshare/Reshare/Items?type=" + itemType, friend.AccessToken);
+        using var response = await Client().SendAsync(request, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        var result = await response.Content.ReadFromJsonAsync<ItemsResult>(JsonOptions, cancellationToken).ConfigureAwait(false);
+        return result?.Items ?? new List<RemoteItem>();
     }
 
     /// <summary>
@@ -177,24 +200,50 @@ public class FriendClient
     /// <summary>
     /// Opens the original file of a friend's item, passing through Range so seeking works.
     /// The caller disposes the response.
+    ///
+    /// For a friend-of-a-friend item, the friend answers with a redirect to the owner's server.
+    /// It is followed here, without our login or Cloudflare Access headers, so the file comes
+    /// straight from the owner and our credentials for the friend never reach the owner.
     /// </summary>
-    public Task<HttpResponseMessage> OpenStreamAsync(FriendServer friend, string remoteItemId, HttpMethod method, string? range, CancellationToken cancellationToken)
+    public async Task<HttpResponseMessage> OpenStreamAsync(FriendServer friend, string remoteItemId, HttpMethod method, string? range, CancellationToken cancellationToken)
     {
         var path = string.Format(
             CultureInfo.InvariantCulture,
             "Videos/{0}/stream?static=true&mediaSourceId={0}",
             Uri.EscapeDataString(remoteItemId));
 
-        var request = NewRequest(method, friend, path, friend.AccessToken);
+        using var request = NewRequest(method, friend, path, friend.AccessToken);
+        AddRange(request, range);
+
+        var response = await StreamClient().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        for (var hops = 0; hops < 3 && IsRedirect(response) && response.Headers.Location is { } location; hops++)
+        {
+            var next = location.IsAbsoluteUri ? location : new Uri(request.RequestUri!, location);
+            response.Dispose();
+
+            using var follow = new HttpRequestMessage(method, next);
+            AddRange(follow, range);
+            response = await StreamClient().SendAsync(follow, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        }
+
+        return response;
+    }
+
+    private static bool IsRedirect(HttpResponseMessage response) =>
+        (int)response.StatusCode is 301 or 302 or 303 or 307 or 308;
+
+    private static void AddRange(HttpRequestMessage request, string? range)
+    {
         if (!string.IsNullOrEmpty(range))
         {
             request.Headers.TryAddWithoutValidation("Range", range);
         }
-
-        return Client().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
     }
 
     private HttpClient Client() => _httpClientFactory.CreateClient(HttpClientName);
+
+    /// <summary>Doesn't follow redirects by itself; see <see cref="OpenStreamAsync"/>.</summary>
+    private HttpClient StreamClient() => _httpClientFactory.CreateClient(StreamClientName);
 
     private static HttpRequestMessage NewRequest(HttpMethod method, FriendServer friend, string path, string? token)
     {
@@ -235,6 +284,13 @@ public class FriendClient
         public string? PeerId { get; set; }
 
         public string? Secret { get; set; }
+
+        public bool AllowReshare { get; set; }
+    }
+
+    private sealed class PeerStatusResult
+    {
+        public bool AllowReshare { get; set; }
     }
 
     private sealed class ItemsResult

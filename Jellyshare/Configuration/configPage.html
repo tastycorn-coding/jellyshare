@@ -118,6 +118,10 @@
                         + '<div class="fieldDescription">' + (f.LastSync ? esc(new Date(f.LastSync).toLocaleString()) + ' — ' + esc(f.LastSyncResult) : 'Not synced yet') + '</div>'
                         + '<label style="display:inline-flex;gap:.5em;align-items:center;margin-top:.3em"><input type="checkbox" data-hide-new="' + f.Id + '"' + (f.HideFromNew ? ' checked' : '') + ' />'
                         + '<span>Keep out of Recently Added</span></label>'
+                        + '<br><label style="display:inline-flex;gap:.5em;align-items:center;margin-top:.3em"><input type="checkbox" data-fof="' + f.Id + '"' + (f.IncludeFriendsOfFriends ? ' checked' : '') + ' />'
+                        + '<span>Include their friends\' libraries</span>'
+                        + '<span class="fieldDescription">' + (f.OffersFriendsOfFriends ? '(they share them with you)' : '(not offered by them yet)') + '</span></label>'
+                        + (f.AllowsReshare ? '<div class="fieldDescription">They let you pass their library on to your friends.</div>' : '')
                         + '<div data-reconnect-form="' + f.Id + '" style="display:none;gap:.5em;align-items:center;margin-top:.5em">'
                         + '<input type="password" placeholder="Password for ' + esc(f.Username) + '" style="flex:1" />'
                         + '<button is="emby-button" type="button" class="raised button-submit" data-reconnect-go="' + f.Id + '">Log in</button></div>'
@@ -139,7 +143,12 @@
                     return '<div class="listItem" style="display:flex;gap:1em;align-items:center;padding:.5em 0">'
                         + '<div style="flex:1"><b>' + esc(p.ServerName || 'Unnamed server') + '</b> <span class="fieldDescription">as user ' + esc(p.UserName) + '</span>'
                         + '<div class="fieldDescription">Registered ' + esc(new Date(p.Created).toLocaleString())
-                        + (p.LastUsed ? ' · last played ' + esc(new Date(p.LastUsed).toLocaleString()) : '') + '</div></div>'
+                        + (p.LastUsed ? ' · last played ' + esc(new Date(p.LastUsed).toLocaleString()) : '') + '</div>'
+                        + '<label style="display:flex;gap:.5em;align-items:center;margin-top:.3em"><input type="checkbox" data-peer-opt="AllowReshare" data-peer="' + p.Id + '"' + (p.AllowReshare ? ' checked' : '') + ' />'
+                        + '<span>Let them pass your library on to their friends (one step, streamed straight from you)</span></label>'
+                        + '<label style="display:flex;gap:.5em;align-items:center"><input type="checkbox" data-peer-opt="ShareFriendsLibraries" data-peer="' + p.Id + '"' + (p.ShareFriendsLibraries ? ' checked' : '') + ' />'
+                        + '<span>Also share your friends\' libraries with them (only friends who allow it)</span></label>'
+                        + '</div>'
                         + '<button is="emby-button" type="button" class="raised" data-revoke="' + p.Id + '">Revoke</button>'
                         + '</div>';
                 }).join('');
@@ -230,6 +239,12 @@
             });
 
             page.querySelector('#FriendList').addEventListener('change', function (e) {
+                const fof = e.target.closest('[data-fof]');
+                if (fof) {
+                    call('POST', 'Jellyshare/Friends/' + fof.getAttribute('data-fof') + '/IncludeFriendsOfFriends?include=' + fof.checked);
+                    return;
+                }
+
                 const box = e.target.closest('[data-hide-new]');
                 if (!box) {
                     return;
@@ -240,6 +255,19 @@
                 }, function () {
                     box.checked = !box.checked;
                     box.disabled = false;
+                    Dashboard.alert('Could not change this setting.');
+                });
+            });
+
+            page.querySelector('#PeerList').addEventListener('change', function (e) {
+                const box = e.target.closest('[data-peer-opt]');
+                if (!box) {
+                    return;
+                }
+                const body = {};
+                body[box.getAttribute('data-peer-opt')] = box.checked;
+                call('POST', 'Jellyshare/Peers/' + box.getAttribute('data-peer') + '/Options', body).then(null, function () {
+                    box.checked = !box.checked;
                     Dashboard.alert('Could not change this setting.');
                 });
             });

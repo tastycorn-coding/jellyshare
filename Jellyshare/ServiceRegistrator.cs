@@ -15,6 +15,10 @@ public class ServiceRegistrator : IPluginServiceRegistrator
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
         serviceCollection.AddHttpClient(FriendClient.HttpClientName, c => c.Timeout = TimeSpan.FromMinutes(5));
+
+        // Streams: redirects are followed by hand, without our login headers (friends of friends).
+        serviceCollection.AddHttpClient(FriendClient.StreamClientName, c => c.Timeout = TimeSpan.FromMinutes(5))
+            .ConfigurePrimaryHttpMessageHandler(() => new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false });
         serviceCollection.AddSingleton<FriendClient>();
         serviceCollection.AddSingleton<FriendStreamProxy>();
         serviceCollection.AddSingleton<FriendSyncService>();

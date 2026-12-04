@@ -27,6 +27,24 @@ Targets Jellyfin 10.11 (.NET 9).
 
 7. **Recently Added**: each friend has a "Keep out of Recently Added" checkbox. Jellyfin fills "Recently Added" by date added, so Jellyshare sets that friend's movies, shows, seasons and episodes to a date added of 1 January 2000. They still appear everywhere else, but sort last when a library is sorted by date added. Unticking restores the date Jellyshare created each file. New items are handled as Jellyfin adds them, and every sync rechecks existing ones.
 
+**Friends of friends**
+
+A watches B, and B watches C. C's library can reach A through B, but only when all three agree:
+
+| Who | Setting | Default |
+|---|---|---|
+| C (the owner) | "Let them pass your library on to their friends", on B's row under *Friends' servers watching your library* | Off |
+| B (in the middle) | "Also share your friends' libraries with them", on A's row under *Friends' servers watching your library* | Off |
+| A (watching) | "Include their friends' libraries", on B's row under *Friends* | On (no effect until B and C allow it) |
+
+- **Video always comes straight from C.** B only answers with redirects. When A's app can play the file, it streams from C. When A has to convert it, or the app is set to always relay, A's server fetches it from C. B never downloads and re-uploads friends-of-friends video.
+- **Only C's libraries that can stream directly are passed on.** If C doesn't run Jellyshare or uses Cloudflare Access, B doesn't offer C's library to friends of friends.
+- **One step only.** A never passes C's media on further. Items that came through a friend are marked in their `.strm` address and left out of A's own list for its friends.
+- **Direct friends come first.** If one of A's direct friends has a title, A gets it from them, whatever the list order. Friends-of-friends items fill only what's left.
+- **C keeps control.** C's server refuses passed-on links unless C allows it for B. Removing B's address marker from a link breaks its signature. Revoking B or disabling B's user stops everything at once. A's login for B is never sent to C.
+- **Limits:** these switches are an agreement between plugins, not a lock. A friend with full access to your files could always copy them. Each friend's server should log in with its own user, not one a person also uses.
+- **Where it shows:** friends-of-friends titles appear under B in A's library and follow B's "Keep out of Recently Added" setting.
+
 **Managing friends**
 - **Reconnect**: if a friend signs out the "Jellyshare plugin" device, or changes the password of the user they made for you, sync stops with "Login expired". Click **Reconnect** and enter the password. The friend keeps the same id, so their movies and episodes (and your watched status on them) stay put.
 - **Remove**: signs out of the friend's server, drops your direct-link registration there, and syncs straight away so their items leave your library.

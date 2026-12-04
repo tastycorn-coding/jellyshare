@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using Jellyfin.Plugin.Jellyshare.Configuration;
@@ -39,7 +39,7 @@ public sealed class StrmFilesTests : IDisposable
     }
 
     private void Write(ShowPlan plan, Func<Guid, bool>? keep = null, ISet<string>? changed = null) =>
-        _files.WriteShows(_root, plan, Url, keep ?? (_ => false), changed ?? new HashSet<string>());
+        _files.WriteShows(_root, plan, s => Url(s.Friend, s.ItemId), keep ?? (_ => false), changed ?? new HashSet<string>());
 
     [Fact]
     public void Writes_marked_show_folders_and_reports_changes_once()
@@ -119,10 +119,10 @@ public sealed class StrmFilesTests : IDisposable
     {
         var friendDir = Path.Combine(_root, _alice.Id.ToString("N"));
         var changed = new HashSet<string>();
-        _files.WriteMovies(friendDir, new Dictionary<string, string> { ["Heat (1995)"] = "m1", ["Alien (1979)"] = "m2" }, id => Url(_alice, id), changed);
+        _files.WriteMovies(friendDir, new Dictionary<string, MovieSource> { ["Heat (1995)"] = new("m1", false), ["Alien (1979)"] = new("m2", false) }, s => Url(_alice, s.ItemId), changed);
         Assert.Equal(2, changed.Count);
 
-        _files.WriteMovies(friendDir, new Dictionary<string, string> { ["Heat (1995)"] = "m1" }, id => Url(_alice, id), changed = new HashSet<string>());
+        _files.WriteMovies(friendDir, new Dictionary<string, MovieSource> { ["Heat (1995)"] = new("m1", false) }, s => Url(_alice, s.ItemId), changed = new HashSet<string>());
         Assert.False(Directory.Exists(Path.Combine(friendDir, "Alien (1979)")));
         Assert.Single(changed); // the removed folder
 

@@ -5,6 +5,7 @@ using Jellyfin.Plugin.Jellyshare.Remote;
 using Jellyfin.Plugin.Jellyshare.Sharing;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 
@@ -16,16 +17,20 @@ namespace Jellyfin.Plugin.Jellyshare.Api;
 ///  - if a direct link is allowed, redirect the app to it, so the video comes straight from the friend;
 ///  - otherwise relay the friend's file to the app here, rather than letting Jellyfin fetch it
 ///    from this plugin over loopback first (one hop and one copy fewer).
+/// A friend's server asking for an item this server got from its own friend (friends of friends)
+/// is always redirected to the owner, never relayed, so that video never passes through here.
 /// Converted (transcoded) streams are left to Jellyfin.
 /// </summary>
 public class DirectStreamRedirectFilter : IAsyncActionFilter
 {
     private readonly ILibraryManager _libraryManager;
+    private readonly IUserManager _userManager;
     private readonly FriendStreamProxy _proxy;
 
-    public DirectStreamRedirectFilter(ILibraryManager libraryManager, FriendStreamProxy proxy)
+    public DirectStreamRedirectFilter(ILibraryManager libraryManager, IUserManager userManager, FriendStreamProxy proxy)
     {
         _libraryManager = libraryManager;
+        _userManager = userManager;
         _proxy = proxy;
     }
 
@@ -62,6 +67,29 @@ public class DirectStreamRedirectFilter : IAsyncActionFilter
             || !DirectRouter.TryParseStreamPath(video.ShortcutPath, out var friendId, out var remoteItemId))
         {
             return null;
+        }
+
+        if (!Guid.TryParse(context.HttpContext.User.FindFirst("Jellyfin-UserId")?.Value, out var userId))
+        {
+            return null; // let Jellyfin answer
+        }
+
+        // A friend's server fetching an item we got from our friend: redirect to the owner, or refuse.
+        if (ReshareRules.IsPeerUser(userId))
+        {
+            if (ReshareRules.PeerSharingFriendsLibraries(userId) is null || !ReshareRules.TryGetReshareOrigin(video, out var origin))
+            {
+                return new StatusCodeResult(StatusCodes.Status403Forbidden);
+            }
+
+            return new RedirectResult(DirectLinks.Create(origin, remoteItemId, DateTimeOffset.UtcNow, reshare: true), permanent: false);
+        }
+
+        // Someone using this server: only items they can see.
+        var user = _userManager.GetUserById(userId);
+        if (user is null || !video.IsVisibleStandalone(user))
+        {
+            return new NotFoundResult();
         }
 
         var direct = DirectRouter.GetDirectUrl(video.ShortcutPath, context.HttpContext);
