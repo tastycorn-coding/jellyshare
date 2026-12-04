@@ -69,48 +69,6 @@ public class JellyshareController : ControllerBase
         return await ConnectAsync(friend, body.Password ?? string.Empty, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Adds a friend from the invite code they sent: their server creates your user, and Jellyshare
-    /// logs in with it. No username or password to type.
-    /// </summary>
-    [HttpPost("Friends/FromInvite")]
-    [Authorize(Policy = Policies.RequiresElevation)]
-    public async Task<ActionResult<object>> AddFriendFromInvite([FromBody] InviteFriendRequest body, CancellationToken cancellationToken)
-    {
-        if (!Sharing.InviteCodes.TryParse(body.Code, out var url, out var token))
-        {
-            return BadRequest("That doesn't look like a Jellyshare invite code. Paste the whole code, starting with " + Sharing.InviteCodes.Prefix);
-        }
-
-        var friend = new FriendServer
-        {
-            Url = url,
-            CfAccessClientId = body.CfAccessClientId?.Trim() ?? string.Empty,
-            CfAccessClientSecret = body.CfAccessClientSecret?.Trim() ?? string.Empty,
-        };
-
-        string password;
-        try
-        {
-            var (userName, pw, serverName) = await _friendClient.RedeemInviteAsync(friend, token, _appHost.FriendlyName, cancellationToken).ConfigureAwait(false);
-            friend.Username = userName;
-            friend.Name = !string.IsNullOrWhiteSpace(body.Name) ? body.Name.Trim()
-                : !string.IsNullOrWhiteSpace(serverName) ? serverName
-                : new Uri(url).Host;
-            password = pw;
-        }
-        catch (FriendServerException ex)
-        {
-            return BadRequest(ex.Message);
-        }
-        catch (HttpRequestException ex)
-        {
-            return BadRequest("Could not reach their server: " + ex.Message);
-        }
-
-        return await ConnectAsync(friend, password, cancellationToken).ConfigureAwait(false);
-    }
-
     /// <summary>Logs in, sets up direct links if they can, saves the friend and starts a sync.</summary>
     private async Task<ActionResult<object>> ConnectAsync(FriendServer friend, string password, CancellationToken cancellationToken)
     {
@@ -335,19 +293,6 @@ public class ReconnectRequest
     public string? Username { get; set; }
 
     public string? Password { get; set; }
-}
-
-public class InviteFriendRequest
-{
-    [Required]
-    public string? Code { get; set; }
-
-    /// <summary>Gets or sets what to call them; defaults to their server's name.</summary>
-    public string? Name { get; set; }
-
-    public string? CfAccessClientId { get; set; }
-
-    public string? CfAccessClientSecret { get; set; }
 }
 
 public class AddFriendRequest

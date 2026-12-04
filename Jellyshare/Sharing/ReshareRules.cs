@@ -50,9 +50,8 @@ public static class ReshareRules
         Plugin.Instance?.Configuration.Peers.Any(p => p.UserId == userId) ?? false;
 
     /// <summary>
-    /// True for a friend's user: one a friend's Jellyshare registered with, or one an invite
-    /// created. They only reach friends' media through the friends-of-friends rules.
+    /// True for a friend's user: one a friend's Jellyshare registered with. They only reach
+    /// friends' media through the friends-of-friends rules.
     /// </summary>
-    public static bool IsFriendUser(Guid userId) =>
-        IsPeerUser(userId) || (Plugin.Instance?.Configuration.InvitedUserIds.Contains(userId) ?? false);
+    public static bool IsFriendUser(Guid userId) => IsPeerUser(userId);
 }

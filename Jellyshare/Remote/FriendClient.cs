@@ -64,36 +64,6 @@ public class FriendClient
     }
 
     /// <summary>
-    /// Uses an invite code's token on the friend's server, which creates the user they share with
-    /// you. Returns that user's name and one-time password, and their server's name.
-    /// </summary>
-    public async Task<(string UserName, string Password, string ServerName)> RedeemInviteAsync(FriendServer friend, string token, string ourServerName, CancellationToken cancellationToken)
-    {
-        using var request = NewRequest(HttpMethod.Post, friend, "Jellyshare/Invite/Redeem", token: null);
-        request.Content = JsonContent.Create(new { Token = token, ServerName = ourServerName });
-
-        using var response = await Client().SendAsync(request, cancellationToken).ConfigureAwait(false);
-        // Their answer's text is never shown as is: it comes from another server.
-        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
-        {
-            throw new FriendServerException("Their server didn't accept this code. It may have been used already, cancelled or expired (codes last 7 days), or their Jellyshare may need updating.");
-        }
-
-        if (!response.IsSuccessStatusCode)
-        {
-            throw new FriendServerException($"Their server answered {(int)response.StatusCode} {response.ReasonPhrase}.");
-        }
-
-        var result = await response.Content.ReadFromJsonAsync<RedeemResult>(JsonOptions, cancellationToken).ConfigureAwait(false);
-        if (string.IsNullOrEmpty(result?.UserName) || string.IsNullOrEmpty(result.Password))
-        {
-            throw new FriendServerException("Their server sent an unexpected answer to the invite code.");
-        }
-
-        return (result.UserName, result.Password, result.ServerName ?? string.Empty);
-    }
-
-    /// <summary>
     /// Registers with the friend's Jellyshare for direct links. Returns false if they don't run
     /// Jellyshare or don't allow direct links; the caller then relays through this server.
     /// </summary>
@@ -384,15 +354,6 @@ public class FriendClient
         public string? Secret { get; set; }
 
         public bool AllowReshare { get; set; }
-    }
-
-    private sealed class RedeemResult
-    {
-        public string? UserName { get; set; }
-
-        public string? Password { get; set; }
-
-        public string? ServerName { get; set; }
     }
 
     private sealed class PeerStatusResult

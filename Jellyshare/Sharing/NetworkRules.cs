@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Net;
 using System.Net.Sockets;
 using Microsoft.AspNetCore.Http;
@@ -9,7 +9,7 @@ namespace Jellyfin.Plugin.Jellyshare.Sharing;
 public static class NetworkRules
 {
     /// <summary>
-    /// Addresses that may carry passwords, tokens or invite codes: https, or plain http only to this
+    /// Addresses that may carry passwords or tokens: https, or plain http only to this
     /// machine or an address on your own network.
     /// </summary>
     public static bool IsSafeAddress(Uri uri)

@@ -8,12 +8,8 @@ Targets Jellyfin 12.4 (.NET 10). Friends' servers can run older Jellyfin version
 
 ## How it works
 
-1. **Your friend** invites you: under "Invite a friend" on their Jellyshare page they enter your name, tick the libraries to share, and send you the code it makes.
-2. **You** paste the code under "Add a friend with an invite code". Their server then creates a user for you that sees only those libraries (hidden from their login screen, not an administrator; Jellyfin enforces the limits), with a random password that is used once to log in and never kept. Jellyshare keeps only the access token.
-   - A code works once and lasts 7 days. Unused codes can be cancelled, and no user exists until the code is used.
-   - The code holds their server address and a one-time token; their server keeps only the token's hash.
-   - Invites need an https address (plain http only for an address on your own network), so the code and the one-time password never cross the internet unencrypted. The new user is restricted before it gets a password, and any session opened in between is signed out.
-   - Friends without Jellyshare: they create a normal (not administrator) user for you by hand, and you add them under "Or add a friend by hand" with their address, the username and the password.
+1. **Your friend** creates a normal (not administrator) user on their server for you, with access to only the libraries they want to share. Jellyfin enforces those limits.
+2. **You** add the friend under **Add Friend** on Jellyshare's settings page, with their server address (for example a Cloudflare Tunnel hostname), the username and the password. Jellyshare logs in once and keeps only the access token, never the password.
 3. **Sync** lists the friend's movies, shows and episodes and writes one `.strm` file per movie or episode into the Jellyshare folders. It runs daily at 3am, right after you add a friend or save settings, and whenever you click **Sync now**.
    - Layout: `Movies\<friend id>\Title (Year) [tmdbid-1]\Title (Year) [tmdbid-1].strm` and `Shows\Show (Year) [tvdbid-1]\Season 01\Show S01E01.strm`. Show folders sit directly in the Shows folder, because Jellyfin treats every top-level folder of a Shows library as a show. They are shared by friends: each `.strm` address names the friend it comes from.
    - All friends are fetched at the same time, and each friend's movies, shows and episodes in parallel. Priority is applied afterwards, in list order.
@@ -53,8 +49,8 @@ A watches B, and B watches C. C's library can reach A through B, but only when a
 - **One step only.** A never passes C's media on further. Items that came through a friend are marked in their `.strm` address and left out of A's own list for its friends.
 - **Direct friends come first.** If one of A's direct friends has a title, A gets it from them, whatever the list order. Friends-of-friends items fill only what's left.
 - **C keeps control.** C's server refuses passed-on links unless C allows it for B. Removing B's address marker from a link breaks its signature. Revoking B or disabling B's user stops everything at once. A's login for B is never sent to C.
-- **Sharing a library doesn't pass friends' media on.** The users of friends who run Jellyshare (and users created by invites) are refused everything about friends' media on your server (playback info, converting, details) except through these rules, even if you gave them access to the library holding Jellyshare's folders. Invites can't share such a library at all.
-- **Friends without Jellyshare, added by hand:** Jellyshare can't tell the user you made for them apart from your own household's. Don't give that user access to the libraries holding Jellyshare's folders, or they get your friends' media without the owners agreeing.
+- **Sharing a library doesn't pass friends' media on.** The users of friends who run Jellyshare are refused everything about friends' media on your server (playback info, converting, details) except through these rules, even if you gave them access to the library holding Jellyshare's folders.
+- **Friends without Jellyshare:** Jellyshare can't tell the user you made for them apart from your own household's. Don't give that user access to the libraries holding Jellyshare's folders, or they get your friends' media without the owners agreeing.
 - **Limits:** these switches are an agreement between plugins, not a lock. A friend with full access to your files could always copy them. Each friend's server should log in with its own user, not one a person also uses.
 - **Where it shows:** friends-of-friends titles appear under B in A's library and follow B's "Keep out of Recently Added" setting.
 
@@ -107,13 +103,13 @@ Then restart Jellyfin, open **Dashboard → Plugins → Jellyshare** and:
 
 1. Set **Movies folder** to an empty folder, e.g. `C:\Media\Jellyshare\Movies`, and add it to your Movies library.
 2. Set **Shows folder** to a separate empty folder, e.g. `C:\Media\Jellyshare\Shows`, and add it to the **same Shows library as your own TV folder**, so a show you partly own appears as one show.
-3. Add a friend with their invite code (or by hand). The first sync starts straight away.
+3. Add a friend under **Add Friend**. The first sync starts straight away.
 
 Either folder can be left blank to skip movies or shows.
 
 ## Connections
 
-Any HTTPS address works. Plain `http://` is only accepted for addresses on your own network (`192.168.x.x`, `10.x.x.x` and so on), because the login, tokens and invite codes would otherwise cross the internet unencrypted.
+Any HTTPS address works. Plain `http://` is only accepted for addresses on your own network (`192.168.x.x`, `10.x.x.x` and so on), because the login and tokens would otherwise cross the internet unencrypted.
 
 When relaying video, your server follows a friend's redirects only to their own server or to other public `https` servers (friends of friends), never into your home network. Other requests to friends don't follow redirects at all, and an answer is limited to 256 MB. Cloudflare Tunnel is the current plan. If the friend protects their tunnel with Cloudflare Access, enter a service token under "Cloudflare Access (optional)".
 

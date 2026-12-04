@@ -64,6 +64,22 @@ public class NetworkRulesTests
         Assert.Equal(allowed, NetworkRules.IsSafeRedirect(new Uri("https://friend.example.com/Videos/1/stream"), new Uri(target)));
     }
 
+    [Theory]
+    [InlineData("https://jf.example.com", true)]
+    [InlineData("http://192.168.1.20:8096", true)]
+    [InlineData("http://10.0.0.5:8096", true)]
+    [InlineData("http://172.20.0.2:8096", true)]
+    [InlineData("http://localhost:8096", true)]
+    [InlineData("http://[fd00::5]:8096", true)]
+    [InlineData("http://jf.example.com", false)]
+    [InlineData("http://8.8.8.8", false)]
+    [InlineData("http://172.32.0.1", false)]
+    [InlineData("ftp://192.168.1.20", false)]
+    public void Passwords_only_go_over_https_or_your_own_network(string url, bool allowed)
+    {
+        Assert.Equal(allowed, NetworkRules.IsSafeAddress(new Uri(url)));
+    }
+
     [Fact]
     public void A_friend_on_your_own_network_can_redirect_within_their_server()
     {
