@@ -2,12 +2,20 @@
     {
         "guid":  "021fc646-f5ff-40e0-8ae5-47244aeee83b",
         "name":  "Jellyshare",
-        "description":  "Watch friends' Jellyfin libraries from your own server.",
-        "overview":  "Bring friends' movies and shows into your Jellyfin library.",
+        "description":  "Watch friends\u0027 Jellyfin libraries from your own server.",
+        "overview":  "Bring friends\u0027 movies and shows into your Jellyfin library.",
         "owner":  "tastycorn-coding",
         "category":  "General",
         "imageUrl":  "https://raw.githubusercontent.com/tastycorn-coding/jellyshare/main/images/logo.jpg",
         "versions":  [
+                         {
+                             "version":  "0.2.1.0",
+                             "changelog":  "Friends are added by hand under Add Friend; invite codes removed.",
+                             "targetAbi":  "12.4.0.0",
+                             "sourceUrl":  "https://github.com/tastycorn-coding/jellyshare/releases/download/v0.2.1/jellyshare_0.2.1.0.zip",
+                             "checksum":  "729c4cf4a173ba8ba686d9449cc2f21d",
+                             "timestamp":  "2026-12-04T22:15:23Z"
+                         },
                          {
                              "version":  "0.2.0.0",
                              "changelog":  "For Jellyfin 12.4. Separate subtitle files, hiding offline friends, one copy of each title, invite codes, security hardening.",
