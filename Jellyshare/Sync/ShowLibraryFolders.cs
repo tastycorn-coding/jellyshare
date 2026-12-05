@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -41,14 +41,7 @@ public class ShowLibraryFolders
         var targets = libraries.Where(l => (l.Locations ?? Array.Empty<string>()).Any(loc => IsSameOrInside(loc, showRoot))).ToList();
         if (targets.Count == 0)
         {
-            // The one "Set up folders" chose, else your only Shows library.
-            var chosen = Plugin.Instance?.Configuration.ShowsLibraryName;
-            var shows = libraries.Where(l => !string.IsNullOrEmpty(chosen) && string.Equals(l.Name, chosen, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (shows.Count == 0)
-            {
-                shows = libraries.Where(l => l.CollectionType == CollectionTypeOptions.tvshows).ToList();
-            }
-
+            var shows = libraries.Where(l => l.CollectionType == CollectionTypeOptions.tvshows).ToList();
             if (shows.Count != 1)
             {
                 return friendDirs.Count == 0

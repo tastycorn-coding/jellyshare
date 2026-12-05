@@ -106,8 +106,8 @@ The script sets the version, builds, zips the plugin into `dist\`, and adds the 
 
 Then restart Jellyfin, open **Dashboard → Plugins → Jellyshare** and:
 
-1. Click **Set up folders**. It makes a `Jellyshare` folder in Jellyfin's data folder (on Windows `C:\ProgramData\Jellyfin\Server\Jellyshare`) with `Movies` and `Shows` inside, fills in the two folder settings, and adds them to your movies and shows libraries, whatever they're called. If you have several of a kind, it uses the one that held Jellyshare's folders before, else the first by name; if you have none, it makes one. Each friend's Shows folder is added to the shows library as they sync. Folders Jellyshare used before are taken out of your libraries and its files in them removed.
-2. Or set **Movies folder** and **Shows folder** by hand to two separate empty folders, add the movies one to your Movies library, and let Jellyshare add each friend's Shows folder to your Shows library (it picks your only Shows library, or tells you to add them yourself).
+1. Set **Movies folder** to an empty folder, e.g. `C:\Media\Jellyshare\Movies`, and add it to your Movies library.
+2. Set **Shows folder** to a separate empty folder, e.g. `C:\Media\Jellyshare\Shows`, and add it to the **same Shows library as your own TV folder**, so a show you partly own appears as one show. On the first sync Jellyshare swaps it for one folder per friend inside it. If you skip this step and have exactly one Shows library, Jellyshare uses that one.
 3. Add a friend under **Add Friend**. The first sync starts straight away.
 
 Either folder can be left blank to skip movies or shows.

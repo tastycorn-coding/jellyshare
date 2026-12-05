@@ -30,7 +30,6 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<FriendStreamProxy>();
         serviceCollection.AddSingleton<FriendSubtitles>();
         serviceCollection.AddSingleton<FriendSyncService>();
-        serviceCollection.AddSingleton<LibrarySetup>();
         serviceCollection.AddSingleton<DirectLinkTracker>();
         serviceCollection.AddSingleton<NewMediaVisibility>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<NewMediaVisibility>());

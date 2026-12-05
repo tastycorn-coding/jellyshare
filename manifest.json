@@ -9,6 +9,14 @@
         "imageUrl":  "https://raw.githubusercontent.com/tastycorn-coding/jellyshare/main/images/logo.jpg",
         "versions":  [
                          {
+                             "version":  "0.2.5.0",
+                             "changelog":  "Removed the Set up folders button; Movies and Shows folders are set by hand again. Keeps 0.2.4\u0027s faster subtitles.",
+                             "targetAbi":  "12.4.0.0",
+                             "sourceUrl":  "https://github.com/tastycorn-coding/jellyshare/releases/download/v0.2.5/jellyshare_0.2.5.0.zip",
+                             "checksum":  "e426175e0cd7084c4a1293e7afa2fb2c",
+                             "timestamp":  "2026-12-05T00:09:04Z"
+                         },
+                         {
                              "version":  "0.2.4.0",
                              "changelog":  "Subtitles inside friends\u0027 videos come from the friend\u0027s server, so yours no longer pulls the whole movie to get them. Set up folders button: makes Jellyshare\u0027s folders in Jellyfin\u0027s data folder and adds them to your movies and shows libraries.",
                              "targetAbi":  "12.4.0.0",
