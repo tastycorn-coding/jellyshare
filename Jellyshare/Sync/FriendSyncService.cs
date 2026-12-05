@@ -73,6 +73,20 @@ public class FriendSyncService
         _logger = logger;
     }
 
+    /// <summary>Runs <paramref name="work"/> while no sync is running (moving Jellyshare's folders).</summary>
+    public async Task<T> WhileNotSyncingAsync<T>(Func<Task<T>> work, CancellationToken cancellationToken)
+    {
+        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await work().ConfigureAwait(false);
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
     public async Task<SyncSummary> SyncAsync(IProgress<double>? progress, CancellationToken cancellationToken)
     {
         var plugin = Plugin.Instance ?? throw new InvalidOperationException("Jellyshare is not loaded.");

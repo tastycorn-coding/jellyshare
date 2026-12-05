@@ -93,6 +93,28 @@ public class PlaybackInfoFilter : IAsyncActionFilter, IAsyncResultFilter
         }
 
         var streams = (source.MediaStreams ?? new List<MediaStream>()).ToList();
+
+        // Text subtitles inside the video: Jellyfin would read the friend's whole file across the
+        // internet to get them out (minutes). The friend's own copies, listed in the .strm, take
+        // their place; the same file lists them in the same order. Image subtitles (PGS) stay,
+        // since only Jellyfin can draw those onto the video.
+        var friendInside = subtitles.Where(s => !s.IsExternal).OrderBy(s => s.Index).ToList();
+        if (friendInside.Count > 0)
+        {
+            var localInside = streams
+                .Where(s => s.Type == MediaStreamType.Subtitle && !s.IsExternal && s.IsTextSubtitleStream)
+                .OrderBy(s => s.Index)
+                .ToList();
+            if (source.DefaultSubtitleStreamIndex is int chosen && localInside.Any(s => s.Index == chosen))
+            {
+                source.DefaultSubtitleStreamIndex = StrmSubtitles.FriendIndexForInside(streams, subtitles, chosen) is int friendIndex
+                    ? StrmSubtitles.IndexOffset + friendIndex
+                    : -1;
+            }
+
+            streams.RemoveAll(localInside.Contains);
+        }
+
         foreach (var sub in subtitles)
         {
             var index = StrmSubtitles.IndexOffset + sub.Index;

@@ -9,6 +9,14 @@
         "imageUrl":  "https://raw.githubusercontent.com/tastycorn-coding/jellyshare/main/images/logo.jpg",
         "versions":  [
                          {
+                             "version":  "0.2.4.0",
+                             "changelog":  "Subtitles inside friends\u0027 videos come from the friend\u0027s server, so yours no longer pulls the whole movie to get them. Set up folders button: makes Jellyshare\u0027s folders in Jellyfin\u0027s data folder and adds them to your movies and shows libraries.",
+                             "targetAbi":  "12.4.0.0",
+                             "sourceUrl":  "https://github.com/tastycorn-coding/jellyshare/releases/download/v0.2.4/jellyshare_0.2.4.0.zip",
+                             "checksum":  "07da4850e3cc005154a39d6e930702da",
+                             "timestamp":  "2026-12-05T00:00:40Z"
+                         },
+                         {
                              "version":  "0.2.3.0",
                              "changelog":  "One folder per friend, named after them (Movies\\Alice, TV\\Alice); each friend\u0027s TV folder is added to your Shows library automatically. One .strm per movie or episode, no per-title marker files.",
                              "targetAbi":  "12.4.0.0",

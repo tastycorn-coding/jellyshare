@@ -27,6 +27,7 @@ public class JellyshareController : ControllerBase
     private readonly IServerApplicationHost _appHost;
     private readonly NewMediaVisibility _visibility;
     private readonly FriendStreamProxy _proxy;
+    private readonly LibrarySetup _setup;
     private readonly ILogger<JellyshareController> _logger;
 
     public JellyshareController(
@@ -36,6 +37,7 @@ public class JellyshareController : ControllerBase
         IServerApplicationHost appHost,
         NewMediaVisibility visibility,
         FriendStreamProxy proxy,
+        LibrarySetup setup,
         ILogger<JellyshareController> logger)
     {
         _friendClient = friendClient;
@@ -44,6 +46,7 @@ public class JellyshareController : ControllerBase
         _appHost = appHost;
         _visibility = visibility;
         _proxy = proxy;
+        _setup = setup;
         _logger = logger;
     }
 
@@ -252,6 +255,20 @@ public class JellyshareController : ControllerBase
     {
         var summary = await _sync.SyncAsync(null, cancellationToken).ConfigureAwait(false);
         return Ok(new { summary.Changed, summary.Messages });
+    }
+
+    /// <summary>
+    /// "Set up folders": makes Jellyshare's folders in Jellyfin's data folder, adds them to your
+    /// movies and shows libraries, then syncs in the background.
+    /// </summary>
+    [HttpPost("SetupFolders")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public async Task<ActionResult<object>> SetupFolders(CancellationToken cancellationToken)
+    {
+        var messages = await _sync.WhileNotSyncingAsync(_setup.RunAsync, cancellationToken).ConfigureAwait(false);
+        _taskManager.QueueScheduledTask<SyncTask>();
+        messages.Add("Syncing friends into them now; this can take a few minutes.");
+        return Ok(new { Messages = messages });
     }
 
     /// <summary>Starts a sync in the background (after settings are saved).</summary>

@@ -21,6 +21,12 @@ public class PluginConfiguration : BasePluginConfiguration
     public string ShowsLibraryPath { get; set; } = string.Empty;
 
     /// <summary>
+    /// Gets or sets the Shows library each friend's Shows folder is added to, as chosen by "Set up
+    /// folders". Empty: the library already holding them, or your only Shows library.
+    /// </summary>
+    public string ShowsLibraryName { get; set; } = string.Empty;
+
+    /// <summary>
     /// Gets or sets the friends, in priority order: when two friends have the same movie, the first wins.
     /// Your own copy always wins over any friend's.
     /// </summary>

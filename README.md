@@ -30,7 +30,7 @@ Targets Jellyfin 12.4 (.NET 10). Friends' servers can run older Jellyfin version
    - When video does relay, the plugin streams the friend's file to the app itself (in 1 MB chunks) instead of Jellyfin fetching it from the plugin over a local connection first.
    - Falls back to relaying through your server when the friend doesn't run Jellyshare, their tunnel uses Cloudflare Access (apps can't send its headers), the video has to be converted for the app, or the app is listed under "Apps that always relay".
 
-7. **Subtitles**: subtitles inside the video file come with it. Separate subtitle files on the friend's server (`.srt`, `.ass`, `.ssa`, `.vtt`) are listed inside each movie's or episode's `.strm`, so one file holds both the video link and its subtitles. Nothing is downloaded ahead.
+7. **Subtitles**: the friend's text subtitles, both separate files (`.srt`, `.ass`, `.ssa`, `.vtt`) and ones inside the video, are listed inside each movie's or episode's `.strm`, so one file holds both the video link and its subtitles. Nothing is downloaded ahead. Ones inside the video come from the friend's server too, so your server never reads the whole movie across the internet to get them out (which took minutes). Image subtitles inside the video (PGS) are left to Jellyfin.
    - When you start playing, they appear in the app's subtitle menu with their language, title and forced/SDH flags. Picking one makes your server fetch it from the friend right then, converted by the friend's Jellyfin to a format the app takes (WebVTT for most). It's kept in memory for 30 minutes, never saved to disk.
    - This works whether the video comes directly from the friend or relays through your server.
    - **Burning in** (when an app can't show subtitles itself and asks Jellyfin to draw them onto the video) doesn't work for these subtitles. Subtitles inside the video file can still be burned in.
@@ -106,8 +106,8 @@ The script sets the version, builds, zips the plugin into `dist\`, and adds the 
 
 Then restart Jellyfin, open **Dashboard → Plugins → Jellyshare** and:
 
-1. Set **Movies folder** to an empty folder, e.g. `C:\Media\Jellyshare\Movies`, and add it to your Movies library.
-2. Set **Shows folder** to a separate empty folder, e.g. `C:\Media\Jellyshare\Shows`, and add it to the **same Shows library as your own TV folder**, so a show you partly own appears as one show. On the first sync Jellyshare swaps it for one folder per friend inside it. If you skip this step and have exactly one Shows library, Jellyshare uses that one.
+1. Click **Set up folders**. It makes a `Jellyshare` folder in Jellyfin's data folder (on Windows `C:\ProgramData\Jellyfin\Server\Jellyshare`) with `Movies` and `Shows` inside, fills in the two folder settings, and adds them to your movies and shows libraries, whatever they're called. If you have several of a kind, it uses the one that held Jellyshare's folders before, else the first by name; if you have none, it makes one. Each friend's Shows folder is added to the shows library as they sync. Folders Jellyshare used before are taken out of your libraries and its files in them removed.
+2. Or set **Movies folder** and **Shows folder** by hand to two separate empty folders, add the movies one to your Movies library, and let Jellyshare add each friend's Shows folder to your Shows library (it picks your only Shows library, or tells you to add them yourself).
 3. Add a friend under **Add Friend**. The first sync starts straight away.
 
 Either folder can be left blank to skip movies or shows.

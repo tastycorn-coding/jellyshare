@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -85,7 +85,7 @@ public sealed class SubtitlesTests : IDisposable
     }
 
     [Fact]
-    public void Only_separate_text_subtitles_are_listed()
+    public void Text_subtitles_in_files_and_inside_the_video_are_listed_but_not_images()
     {
         var item = new RemoteItem
         {
@@ -93,13 +93,26 @@ public sealed class SubtitlesTests : IDisposable
             {
                 new() { Type = "Video", Index = 0, Codec = "h264" },
                 Sub(1, external: false),
-                Sub(2, codec: "sup"),
+                Sub(2, codec: "PGSSUB", external: false),
                 Sub(3),
+                Sub(4, codec: "mov_text", external: false),
             },
         };
 
-        Assert.Equal(3, Assert.Single(item.ExternalSubtitles()).Index);
-        Assert.Empty(new RemoteItem().ExternalSubtitles());
+        Assert.Equal(new[] { 1, 3, 4 }, item.TextSubtitles().Select(s => s.Index));
+        Assert.Empty(new RemoteItem().TextSubtitles());
+    }
+
+    [Fact]
+    public void Whether_a_subtitle_is_inside_the_video_survives_the_strm()
+    {
+        var back = StrmSubtitles.Read(Url(false, Sub(0), Sub(3, external: false)));
+
+        Assert.True(back.Single(s => s.Index == 0).IsExternal);
+        Assert.False(back.Single(s => s.Index == 3).IsExternal);
+
+        // Written by 0.2.2/0.2.3, which listed only separate files: still read as separate.
+        Assert.True(StrmSubtitles.Read("http://x/Jellyshare/Stream/a/b?sig=1&subs=W3siQyI6InNydCIsIkwiOiJlbmcifV0").Single().IsExternal);
     }
 
     [Fact]
@@ -110,6 +123,37 @@ public sealed class SubtitlesTests : IDisposable
         SyncPlanner.PlanMovies(new[] { movie }, new HashSet<string>(), wanted, out _);
 
         Assert.Equal(2, Assert.Single(Assert.Single(wanted).Value.Subtitles!).Index);
+    }
+
+    private static MediaBrowser.Model.Entities.MediaStream Local(int index, string codec, bool external = false) => new()
+    {
+        Type = MediaBrowser.Model.Entities.MediaStreamType.Subtitle,
+        Index = index,
+        Codec = codec,
+        IsExternal = external,
+    };
+
+    [Fact]
+    public void Jellyfins_numbers_for_subtitles_inside_the_video_map_to_the_friends()
+    {
+        // Here: video 0, audio 1, subtitles 2 (srt), 3 (PGS), 4 (srt). The friend numbers its
+        // separate file first, so the same subtitles are 3 and 5 there.
+        var local = new[]
+        {
+            new MediaBrowser.Model.Entities.MediaStream { Type = MediaBrowser.Model.Entities.MediaStreamType.Video, Index = 0 },
+            Local(2, "subrip"),
+            Local(3, "PGSSUB"),
+            Local(4, "subrip"),
+        };
+        var listed = new[] { Sub(0), Sub(3, external: false), Sub(5, external: false) };
+
+        Assert.Equal(3, StrmSubtitles.FriendIndexForInside(local, listed, 2));
+        Assert.Equal(5, StrmSubtitles.FriendIndexForInside(local, listed, 4));
+        Assert.Null(StrmSubtitles.FriendIndexForInside(local, listed, 3)); // image: Jellyfin's
+        Assert.Null(StrmSubtitles.FriendIndexForInside(local, listed, 0));
+
+        // Lists that don't line up (the file changed since the sync): leave it to Jellyfin.
+        Assert.Null(StrmSubtitles.FriendIndexForInside(local, new[] { Sub(3, external: false) }, 2));
     }
 
     private static SubtitleProfile External(string format) => new() { Format = format, Method = SubtitleDeliveryMethod.External };

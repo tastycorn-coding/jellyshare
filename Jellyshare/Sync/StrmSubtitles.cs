@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -6,13 +6,15 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Jellyfin.Plugin.Jellyshare.Remote;
 using MediaBrowser.Model.Dlna;
+using MediaBrowser.Model.Entities;
 
 namespace Jellyfin.Plugin.Jellyshare.Sync;
 
 /// <summary>
-/// A friend's separate subtitle files, listed inside the .strm address itself (subs=...), so each
-/// movie or episode is one file. Nothing is downloaded ahead: when someone picks one of these
-/// subtitles, this server fetches it from the friend right then.
+/// A friend's text subtitles (separate files and ones inside the video), listed inside the .strm
+/// address itself (subs=...), so each movie or episode is one file. Nothing is downloaded ahead:
+/// when someone picks one, this server fetches just that subtitle from the friend right then,
+/// rather than reading the whole video across the internet to get it out.
 ///
 /// In playback they appear with index <see cref="IndexOffset"/> + the friend's own index, well clear
 /// of the streams Jellyfin itself knows about.
@@ -52,6 +54,7 @@ public static class StrmSubtitles
                 D = s.IsDefault,
                 F = s.IsForced,
                 H = s.IsHearingImpaired,
+                M = !s.IsExternal,
             })
             .ToList();
         if (list.Count == 0)
@@ -94,7 +97,7 @@ public static class StrmSubtitles
                         Codec = e.C,
                         Language = e.L,
                         Title = e.T,
-                        IsExternal = true,
+                        IsExternal = !e.M,
                         IsDefault = e.D,
                         IsForced = e.F,
                         IsHearingImpaired = e.H,
@@ -145,6 +148,22 @@ public static class StrmSubtitles
     }
 
     /// <summary>
+    /// For a text subtitle inside the video, as this server numbers it (from reading the file), the
+    /// friend's number for the same subtitle: both read the same file, so the n-th text subtitle
+    /// inside it is the same on both. Null if it isn't one, or the two lists don't line up.
+    /// </summary>
+    public static int? FriendIndexForInside(IEnumerable<MediaStream> localStreams, IEnumerable<RemoteStream> listed, int localIndex)
+    {
+        var local = localStreams
+            .Where(s => s.Type == MediaStreamType.Subtitle && !s.IsExternal && s.IsTextSubtitleStream)
+            .OrderBy(s => s.Index)
+            .ToList();
+        var friend = listed.Where(s => !s.IsExternal).OrderBy(s => s.Index).ToList();
+        var at = local.FindIndex(s => s.Index == localIndex);
+        return at >= 0 && local.Count == friend.Count ? friend[at].Index : null;
+    }
+
+    /// <summary>
     /// Signs a subtitle address given out in playback info, so apps that load subtitles without
     /// logging in still get them, and nothing else can be fetched through it.
     /// </summary>
@@ -180,5 +199,8 @@ public static class StrmSubtitles
         public bool F { get; set; }
 
         public bool H { get; set; }
+
+        /// <summary>Gets or sets a value indicating whether it's inside the video rather than a separate file.</summary>
+        public bool M { get; set; }
     }
 }

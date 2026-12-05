@@ -32,12 +32,29 @@ public class SubtitleFilter : IAsyncActionFilter
         if (!string.Equals(values["controller"] as string, "Subtitle", StringComparison.OrdinalIgnoreCase)
             || values["action"] is not ("GetSubtitle" or "GetSubtitleWithTicks")
             || !int.TryParse(values["routeIndex"] as string, NumberStyles.None, CultureInfo.InvariantCulture, out var index)
-            || index < StrmSubtitles.IndexOffset
             || !Guid.TryParse(values["routeItemId"] as string, out var itemId)
             || _libraryManager.GetItemById(itemId) is not Video { IsShortcut: true } video
             || !DirectRouter.TryParseStreamPath(video.ShortcutPath, out _, out _))
         {
             await next().ConfigureAwait(false);
+            return;
+        }
+
+        var format = values["routeFormat"] as string ?? "vtt";
+        if (index < StrmSubtitles.IndexOffset)
+        {
+            // Jellyfin's own number for a text subtitle inside the friend's video (an app that
+            // remembered it, or read it from the item's details): getting it out here would mean
+            // reading the whole video across the internet. Ask the friend for theirs instead.
+            // Jellyfin has already checked this request like any of its own.
+            var friendIndex = StrmSubtitles.FriendIndexForInside(video.GetMediaStreams(), StrmSubtitles.Read(video.ShortcutPath), index);
+            if (friendIndex is null)
+            {
+                await next().ConfigureAwait(false);
+                return;
+            }
+
+            context.Result = await _subtitles.ServeAsync(video, friendIndex.Value, format, context.HttpContext.RequestAborted).ConfigureAwait(false);
             return;
         }
 
@@ -50,7 +67,6 @@ public class SubtitleFilter : IAsyncActionFilter
             return;
         }
 
-        var format = values["routeFormat"] as string ?? "vtt";
         context.Result = await _subtitles.ServeAsync(video, index - StrmSubtitles.IndexOffset, format, context.HttpContext.RequestAborted).ConfigureAwait(false);
     }
 }

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Linq;
@@ -39,7 +39,12 @@ public class FriendSubtitles
     /// </summary>
     public async Task<IActionResult> ServeAsync(Video video, int remoteIndex, string format, CancellationToken cancellationToken)
     {
-        format = format.ToLowerInvariant();
+        format = format.ToLowerInvariant() switch
+        {
+            "subrip" => "srt",
+            "webvtt" => "vtt",
+            var f => f,
+        };
         if (!StrmSubtitles.ContentTypes.TryGetValue(format, out var contentType)
             || !DirectRouter.TryParseStreamPath(video.ShortcutPath, out var friendId, out var remoteItemId)
             || !StrmSubtitles.Read(video.ShortcutPath).Any(s => s.Index == remoteIndex))
@@ -63,6 +68,7 @@ public class FriendSubtitles
                 var content = await _client.FetchSubtitleAsync(friend, remoteItemId, remoteIndex, format, viaFriend, cancellationToken).ConfigureAwait(false);
                 hit = (content, now + KeepFor);
                 Keep(key, hit, now);
+                _logger.LogInformation("Jellyshare: fetched subtitle {Index} of {Item} from {Friend} as {Format} ({Bytes} bytes)", remoteIndex, remoteItemId, friend.Name, format, content.Length);
             }
             catch (Exception ex) when (ex is HttpRequestException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
             {

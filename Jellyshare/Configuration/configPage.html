@@ -14,6 +14,9 @@
 
             <form id="JellyshareSettingsForm">
                 <h3>Settings</h3>
+                <button is="emby-button" type="button" id="SetupFolders" class="raised block"><span>Set up folders</span></button>
+                <div class="fieldDescription">Makes a Jellyshare folder in Jellyfin's data folder with Movies and Shows inside, fills in the two folders below, and adds them to your movies and shows libraries (whatever they're called; made if you have none). Folders Jellyshare used before are taken out of your libraries.</div>
+                <pre id="SetupResult" style="white-space: pre-wrap;"></pre>
                 <div class="inputContainer">
                     <input is="emby-input" type="text" id="LibraryPath" label="Movies folder" />
                     <div class="fieldDescription">An empty folder Jellyshare manages, e.g. C:\Media\Jellyshare\Movies. Add it to your Movies library. Don't put your own files in it. Leave blank to skip movies.</div>
@@ -284,6 +287,18 @@
                 if (revoke && confirm('Revoke this server? Its direct links stop working immediately.')) {
                     call('DELETE', 'Jellyshare/Peers/' + revoke.getAttribute('data-revoke')).then(load);
                 }
+            });
+
+            page.querySelector('#SetupFolders').addEventListener('click', function () {
+                const out = page.querySelector('#SetupResult');
+                out.textContent = 'Setting up…';
+                ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('Jellyshare/SetupFolders'), dataType: 'json' }).then(function (r) {
+                    out.textContent = r.Messages.join('
+');
+                    load();
+                }, function (err) {
+                    errorText(err).then(function (t) { out.textContent = 'Could not set up folders: ' + t; });
+                });
             });
 
             page.querySelector('#SyncNow').addEventListener('click', function () {

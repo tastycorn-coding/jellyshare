@@ -39,7 +39,7 @@ public static class SyncPlanner
             }
 
             var folderName = TitleFolderName(movie.Name, movie.ProductionYear, movie.GetProviderId("Tmdb"), null, movie.GetProviderId("Imdb"));
-            if (wanted.TryAdd(folderName, new MovieSource(movie.Id, viaFriend, movie.ExternalSubtitles())))
+            if (wanted.TryAdd(folderName, new MovieSource(movie.Id, viaFriend, movie.TextSubtitles())))
             {
                 claimed.UnionWith(keys);
                 added++;
@@ -89,7 +89,7 @@ public static class SyncPlanner
 
             var showFolder = plan.FolderFor(seriesKeys, () => TitleFolderName(show.Name, show.ProductionYear, show.GetProviderId("Tmdb"), show.GetProviderId("Tvdb"), show.GetProviderId("Imdb")));
             var relative = Path.Combine(SeasonFolderName(episode.ParentIndexNumber.Value), EpisodeFileName(show.Name, episode) + ".strm");
-            if (!plan.TryAdd(showFolder, relative, friend, episode.Id, viaFriend, episode.ExternalSubtitles()))
+            if (!plan.TryAdd(showFolder, relative, friend, episode.Id, viaFriend, episode.TextSubtitles()))
             {
                 continue; // same file already planned (a duplicate on their own server)
             }

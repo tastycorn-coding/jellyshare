@@ -404,9 +404,12 @@ public class RemoteItem
     public List<RemoteStream>? MediaStreams { get; set; }
 
     /// <summary>Separate text subtitle files Jellyshare can copy (not ones inside the video, not image subtitles).</summary>
-    public List<RemoteStream> ExternalSubtitles() =>
-        MediaStreams?.Where(s => s.IsExternal
-                && string.Equals(s.Type, "Subtitle", StringComparison.OrdinalIgnoreCase)
+    /// <summary>
+    /// Text subtitles, in separate files or inside the video. The friend's server serves both, so
+    /// this server never reads the whole video just to get a subtitle out of it.
+    /// </summary>
+    public List<RemoteStream> TextSubtitles() =>
+        MediaStreams?.Where(s => string.Equals(s.Type, "Subtitle", StringComparison.OrdinalIgnoreCase)
                 && RemoteStream.SidecarExtension(s.Codec) is not null)
             .ToList()
         ?? new List<RemoteStream>();
@@ -461,6 +464,7 @@ public class RemoteStream
         "ass" => "ass",
         "ssa" => "ssa",
         "vtt" or "webvtt" => "vtt",
+        "mov_text" => "srt", // MP4's text subtitles; the friend converts
         _ => null,
     };
 }
