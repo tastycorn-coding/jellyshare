@@ -15,54 +15,6 @@
                              "sourceUrl":  "https://github.com/tastycorn-coding/jellyshare/releases/download/v0.3.0/jellyshare_0.3.0.0.zip",
                              "checksum":  "904170ee15b1585c1d4052ecea33587c",
                              "timestamp":  "2026-12-27T22:45:27Z"
-                         },
-                         {
-                             "version":  "0.2.5.0",
-                             "changelog":  "Removed the Set up folders button; Movies and Shows folders are set by hand again. Keeps 0.2.4\u0027s faster subtitles.",
-                             "targetAbi":  "12.4.0.0",
-                             "sourceUrl":  "https://github.com/tastycorn-coding/jellyshare/releases/download/v0.2.5/jellyshare_0.2.5.0.zip",
-                             "checksum":  "e426175e0cd7084c4a1293e7afa2fb2c",
-                             "timestamp":  "2026-12-05T00:09:04Z"
-                         },
-                         {
-                             "version":  "0.2.4.0",
-                             "changelog":  "Subtitles inside friends\u0027 videos come from the friend\u0027s server, so yours no longer pulls the whole movie to get them. Set up folders button: makes Jellyshare\u0027s folders in Jellyfin\u0027s data folder and adds them to your movies and shows libraries.",
-                             "targetAbi":  "12.4.0.0",
-                             "sourceUrl":  "https://github.com/tastycorn-coding/jellyshare/releases/download/v0.2.4/jellyshare_0.2.4.0.zip",
-                             "checksum":  "07da4850e3cc005154a39d6e930702da",
-                             "timestamp":  "2026-12-05T00:00:40Z"
-                         },
-                         {
-                             "version":  "0.2.3.0",
-                             "changelog":  "One folder per friend, named after them (Movies\\Alice, TV\\Alice); each friend\u0027s TV folder is added to your Shows library automatically. One .strm per movie or episode, no per-title marker files.",
-                             "targetAbi":  "12.4.0.0",
-                             "sourceUrl":  "https://github.com/tastycorn-coding/jellyshare/releases/download/v0.2.3/jellyshare_0.2.3.0.zip",
-                             "checksum":  "e635c4b0701df6853c91d733f3cca42f",
-                             "timestamp":  "2026-12-04T23:14:06Z"
-                         },
-                         {
-                             "version":  "0.2.2.0",
-                             "changelog":  "Subtitles are listed inside each .strm and fetched from friends only when picked; nothing downloaded ahead. Clearer direct-streaming message.",
-                             "targetAbi":  "12.4.0.0",
-                             "sourceUrl":  "https://github.com/tastycorn-coding/jellyshare/releases/download/v0.2.2/jellyshare_0.2.2.0.zip",
-                             "checksum":  "e4c1a308996354c40b9318d4191382c5",
-                             "timestamp":  "2026-12-04T23:00:16Z"
-                         },
-                         {
-                             "version":  "0.2.1.0",
-                             "changelog":  "Friends are added by hand under Add Friend; invite codes removed.",
-                             "targetAbi":  "12.4.0.0",
-                             "sourceUrl":  "https://github.com/tastycorn-coding/jellyshare/releases/download/v0.2.1/jellyshare_0.2.1.0.zip",
-                             "checksum":  "729c4cf4a173ba8ba686d9449cc2f21d",
-                             "timestamp":  "2026-12-04T22:15:23Z"
-                         },
-                         {
-                             "version":  "0.2.0.0",
-                             "changelog":  "For Jellyfin 12.4. Separate subtitle files, hiding offline friends, one copy of each title, invite codes, security hardening.",
-                             "targetAbi":  "12.4.0.0",
-                             "sourceUrl":  "https://github.com/tastycorn-coding/jellyshare/releases/download/v0.2.0/jellyshare_0.2.0.0.zip",
-                             "checksum":  "e8cf140b510a2cf49b92f7957bb82094",
-                             "timestamp":  "2026-12-04T21:07:05Z"
                          }
                      ]
     }
