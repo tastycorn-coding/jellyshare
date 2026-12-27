@@ -9,6 +9,14 @@
         "imageUrl":  "https://raw.githubusercontent.com/tastycorn-coding/jellyshare/main/images/logo.jpg",
         "versions":  [
                          {
+                             "version":  "0.3.0.0",
+                             "changelog":  "Read-only keys: give each friend a key that can only list and play the libraries you tick (both servers need 0.3.0). Security fixes: friends\u0027 media can no longer be streamed without a login, friends\u0027 users can\u0027t convert or look up other friends\u0027 media, and logins and secrets stay out of the settings page. Faster syncs. Subtitles are now left to Jellyfin; friends\u0027 separate subtitle files no longer come across.",
+                             "targetAbi":  "12.4.0.0",
+                             "sourceUrl":  "https://github.com/tastycorn-coding/jellyshare/releases/download/v0.3.0/jellyshare_0.3.0.0.zip",
+                             "checksum":  "904170ee15b1585c1d4052ecea33587c",
+                             "timestamp":  "2026-12-27T22:45:27Z"
+                         },
+                         {
                              "version":  "0.2.5.0",
                              "changelog":  "Removed the Set up folders button; Movies and Shows folders are set by hand again. Keeps 0.2.4\u0027s faster subtitles.",
                              "targetAbi":  "12.4.0.0",

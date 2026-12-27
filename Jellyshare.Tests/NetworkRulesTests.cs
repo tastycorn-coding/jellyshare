@@ -59,6 +59,8 @@ public class NetworkRulesTests
     [InlineData("https://192.168.1.1/admin", false)]
     [InlineData("https://169.254.169.254/latest/meta-data", false)]
     [InlineData("https://[fd00::1]/x", false)]
+    [InlineData("https://100.100.1.1/x", false)] // Tailscale
+    [InlineData("https://[::ffff:192.168.1.1]/x", false)]
     public void Redirects_never_lead_into_your_network(string target, bool allowed)
     {
         Assert.Equal(allowed, NetworkRules.IsSafeRedirect(new Uri("https://friend.example.com/Videos/1/stream"), new Uri(target)));
@@ -78,6 +80,24 @@ public class NetworkRulesTests
     public void Passwords_only_go_over_https_or_your_own_network(string url, bool allowed)
     {
         Assert.Equal(allowed, NetworkRules.IsSafeAddress(new Uri(url)));
+    }
+
+    [Theory]
+    [InlineData("203.0.114.9", true)]
+    [InlineData("2606:4700::1111", true)]
+    [InlineData("64:ff9b::808:808", true)] // 8.8.8.8 on an IPv6-only network
+    [InlineData("64:ff9b::c0a8:101", false)] // 192.168.1.1 dressed up as IPv6
+    [InlineData("2002:c0a8:101::1", false)]
+    [InlineData("::", false)]
+    [InlineData("::1", false)]
+    [InlineData("0.0.0.0", false)]
+    [InlineData("100.64.0.1", false)]
+    [InlineData("239.255.255.250", false)]
+    [InlineData("255.255.255.255", false)]
+    [InlineData("fe80::1", false)]
+    public void Only_addresses_out_on_the_internet_count_as_public(string ip, bool isPublic)
+    {
+        Assert.Equal(isPublic, NetworkRules.IsPublicAddress(IPAddress.Parse(ip)));
     }
 
     [Fact]

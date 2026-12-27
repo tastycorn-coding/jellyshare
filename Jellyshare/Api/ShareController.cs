@@ -1,21 +1,11 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
-using System.Threading.Tasks;
-using Jellyfin.Data;
-using Jellyfin.Data.Enums;
-using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.Jellyshare.Configuration;
-using Jellyfin.Plugin.Jellyshare.Remote;
 using Jellyfin.Plugin.Jellyshare.Sharing;
-using Jellyfin.Plugin.Jellyshare.Sync;
 using MediaBrowser.Common.Api;
-using MediaBrowser.Controller.Entities;
-using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
-using MediaBrowser.Model.Net;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -24,25 +14,24 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.Jellyshare.Api;
 
 /// <summary>
-/// The sharing side: friends' servers that watch this library register here, and their apps
-/// stream from here over direct links.
+/// The sharing side: friends' servers that watch this library with a user you made register here
+/// (those with a key use <see cref="ShareKeyController"/>), and the apps of both stream from here
+/// over direct links.
 /// </summary>
 [ApiController]
 [Route("Jellyshare")]
 public class ShareController : ControllerBase
 {
-    private readonly ILibraryManager _libraryManager;
     private readonly IUserManager _userManager;
     private readonly DirectLinkTracker _tracker;
-    private readonly FriendSubtitles _subtitles;
+    private readonly ShareAccess _access;
     private readonly ILogger<ShareController> _logger;
 
-    public ShareController(ILibraryManager libraryManager, IUserManager userManager, DirectLinkTracker tracker, FriendSubtitles subtitles, ILogger<ShareController> logger)
+    public ShareController(IUserManager userManager, DirectLinkTracker tracker, ShareAccess access, ILogger<ShareController> logger)
     {
-        _libraryManager = libraryManager;
         _userManager = userManager;
         _tracker = tracker;
-        _subtitles = subtitles;
+        _access = access;
         _logger = logger;
     }
 
@@ -60,7 +49,7 @@ public class ShareController : ControllerBase
             return StatusCode(StatusCodes.Status403Forbidden, "This server does not allow direct links.");
         }
 
-        if (!Guid.TryParse(User.FindFirst("Jellyfin-UserId")?.Value, out var userId) || _userManager.GetUserById(userId) is not { } user)
+        if (!ReshareRules.TryGetUserId(User, out var userId) || userId == Guid.Empty || _userManager.GetUserById(userId) is not { } user)
         {
             return Unauthorized();
         }
@@ -104,7 +93,7 @@ public class ShareController : ControllerBase
     {
         var config = Plugin.Instance!.Configuration;
         var peer = Guid.TryParse(User.FindFirst("Jellyfin-UserId")?.Value, out var userId)
-            ? config.Peers.FirstOrDefault(p => p.Id == id && p.UserId == userId)
+            ? config.Peers.FirstOrDefault(p => p.Id == id && !p.IsKey && p.UserId == userId)
             : null;
         return config.AllowDirectLinks && peer is not null ? Ok(new { peer.AllowReshare }) : NotFound();
     }
@@ -119,11 +108,11 @@ public class ShareController : ControllerBase
             return Unauthorized();
         }
 
-        Plugin.Instance!.Mutate(c => c.Peers = c.Peers.Where(p => !(p.Id == id && p.UserId == userId)).ToList());
+        Plugin.Instance!.Mutate(c => c.Peers = c.Peers.Where(p => p.IsKey || !(p.Id == id && p.UserId == userId)).ToList());
         return NoContent();
     }
 
-    /// <summary>Removes a friend's registration. Every direct link it made stops working at once.</summary>
+    /// <summary>Removes a friend's key or registration. It and every direct link it made stop working at once.</summary>
     [HttpDelete("Peers/{id}")]
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult Revoke([FromRoute] Guid id)
@@ -132,7 +121,7 @@ public class ShareController : ControllerBase
         return NoContent();
     }
 
-    /// <summary>The two friends-of-friends switches for a friend's server watching this library.</summary>
+    /// <summary>The friends-of-friends switches for a friend's server watching this library, and which libraries a key opens.</summary>
     [HttpPost("Peers/{id}/Options")]
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult SetPeerOptions([FromRoute] Guid id, [FromBody] PeerOptionsRequest body)
@@ -144,8 +133,19 @@ public class ShareController : ControllerBase
             return NotFound();
         }
 
+        var libraries = _access.ExistingLibraries(body.LibraryIds);
+        if (body.LibraryIds is not null && (!peer.IsKey || libraries.Count == 0))
+        {
+            return BadRequest("A key has to open at least one library. Revoke it to stop sharing.");
+        }
+
         plugin.Mutate(_ =>
         {
+            if (body.LibraryIds is not null)
+            {
+                peer.LibraryIds = libraries;
+            }
+
             if (body.AllowReshare is bool allow)
             {
                 peer.AllowReshare = allow;
@@ -175,63 +175,14 @@ public class ShareController : ControllerBase
             return StatusCode(StatusCodes.Status403Forbidden);
         }
 
-        var config = Plugin.Instance!.Configuration;
-        var roots = new[] { config.LibraryPath, config.ShowsLibraryPath }
-            .Where(r => !string.IsNullOrWhiteSpace(r))
-            .Select(r => Path.TrimEndingDirectorySeparator(Path.GetFullPath(r.Trim())))
-            .ToList();
-
-        IEnumerable<BaseItem> Under(BaseItemKind kind) => _libraryManager
-            .GetItemList(new InternalItemsQuery { IncludeItemTypes = new[] { kind }, Recursive = true, IsVirtualItem = false })
-            .Where(i => i.Path is not null && roots.Any(r => Sync.FriendSyncService.IsInside(i.Path, r)));
-
-        List<RemoteItem> items;
-        switch (type)
-        {
-            case "Movie":
-                items = Under(BaseItemKind.Movie).Where(i => ReshareRules.TryGetReshareOrigin(i, out _)).Select(ToRemote).ToList();
-                break;
-            case "Episode":
-                items = Under(BaseItemKind.Episode).Where(i => ReshareRules.TryGetReshareOrigin(i, out _)).Select(ToRemote).ToList();
-                break;
-            case "Series":
-                items = Under(BaseItemKind.Series).Select(ToRemote).ToList();
-                break;
-            default:
-                return BadRequest("type must be Movie, Series or Episode");
-        }
-
-        return Ok(new { Items = items });
-    }
-
-    /// <summary>
-    /// Friends of friends: one of the owner's separate subtitles, fetched from the owner when asked
-    /// for. Same access as <see cref="ResharedItems"/>; subtitles are small, so unlike video they
-    /// pass through here.
-    /// </summary>
-    [HttpGet("Reshare/Subtitles/{itemId}/{index}")]
-    [Authorize]
-    public async Task<IActionResult> ResharedSubtitle([FromRoute] Guid itemId, [FromRoute] int index, [FromQuery] string? format)
-    {
-        if (!Guid.TryParse(User.FindFirst("Jellyfin-UserId")?.Value, out var userId)
-            || ReshareRules.PeerSharingFriendsLibraries(userId) is null)
-        {
-            return StatusCode(StatusCodes.Status403Forbidden);
-        }
-
-        if (_libraryManager.GetItemById(itemId) is not Video item || !ReshareRules.TryGetReshareOrigin(item, out _))
-        {
-            return NotFound();
-        }
-
-        // Older Jellyshare asks without a format: the subtitle's own.
-        format ??= StrmSubtitles.Read(item.ShortcutPath).FirstOrDefault(s => s.Index == index)?.Codec ?? "srt";
-        return await _subtitles.ServeAsync(item, index, format, HttpContext.RequestAborted).ConfigureAwait(false);
+        return ShareAccess.TryParseKind(type, out var kind)
+            ? Ok(new { Items = _access.PassedOnItems(kind) })
+            : BadRequest("type must be Movie, Series or Episode");
     }
 
     /// <summary>
     /// Serves a shared file to a friend's app. Anonymous because apps can't log in to this server;
-    /// the link's signature, age, idle time and the friend user's access decide.
+    /// the link's signature, age, idle time and what the friend may see (<see cref="ShareAccess"/>) decide.
     /// For an item this server got from its own friend, the app is redirected to that friend
     /// instead: video for friends of friends never passes through here.
     /// </summary>
@@ -265,62 +216,17 @@ public class ShareController : ControllerBase
             return StatusCode(StatusCodes.Status410Gone);
         }
 
-        // Access is re-checked on every request, so disabling the user or unsharing a library works at once.
-        var user = _userManager.GetUserById(peer.UserId);
-        if (user is null
-            || user.HasPermission(PermissionKind.IsDisabled)
-            || _libraryManager.GetItemById(itemId) is not Video item)
-        {
-            return NotFound();
-        }
-
-        if (peer.LastUsed is null || now.UtcDateTime - peer.LastUsed.Value > TimeSpan.FromMinutes(10))
-        {
-            peer.LastUsed = now.UtcDateTime; // saved with the next config change; display only
-        }
-
-        if (item.IsShortcut)
-        {
-            // Friend of a friend: send the app straight to the owner.
-            if (!peer.ShareFriendsLibraries || !ReshareRules.TryGetReshareOrigin(item, out var origin)
-                || !DirectRouter.TryParseStreamPath(item.ShortcutPath, out _, out var originItemId))
-            {
-                return NotFound();
-            }
-
-            return Redirect(DirectLinks.Create(origin, originItemId, now, reshare: true));
-        }
-
-        if (!item.IsVisibleStandalone(user) || string.IsNullOrEmpty(item.Path) || !System.IO.File.Exists(item.Path))
-        {
-            return NotFound();
-        }
-
-        return PhysicalFile(item.Path, MimeTypes.GetMimeType(item.Path) ?? "application/octet-stream", enableRangeProcessing: true);
+        return _access.Open(peer, itemId, HttpContext);
     }
 
     /// <summary>Registrations kept per user; the oldest go first.</summary>
     private const int MaxPeersPerUser = 5;
 
-    private static string Limit(string? text, int length)
+    internal static string Limit(string? text, int length)
     {
         var cleaned = new string((text ?? string.Empty).Where(c => !char.IsControl(c)).ToArray()).Trim();
         return cleaned.Length > length ? cleaned[..length] : cleaned;
     }
-
-    private static RemoteItem ToRemote(BaseItem item) => new()
-    {
-        Id = item.Id.ToString("N"),
-        Name = item.Name,
-        ProductionYear = item.ProductionYear,
-        LocationType = "FileSystem",
-        ProviderIds = new Dictionary<string, string>(item.ProviderIds, StringComparer.OrdinalIgnoreCase),
-        SeriesId = (item as Episode)?.SeriesId.ToString("N"),
-        ParentIndexNumber = item.ParentIndexNumber,
-        IndexNumber = item.IndexNumber,
-        IndexNumberEnd = (item as Episode)?.IndexNumberEnd,
-        MediaStreams = item is Video video ? StrmSubtitles.Read(video.ShortcutPath) : null,
-    };
 }
 
 public class RegisterRequest
@@ -335,4 +241,7 @@ public class PeerOptionsRequest
     public bool? AllowReshare { get; set; }
 
     public bool? ShareFriendsLibraries { get; set; }
+
+    /// <summary>Gets or sets the libraries a key opens; null leaves them as they are.</summary>
+    public List<Guid>? LibraryIds { get; set; }
 }

@@ -41,8 +41,8 @@ public class StrmFiles
         foreach (var (folderName, source) in wanted)
         {
             var movieDir = Path.Combine(friendDir, folderName);
-            var changed = EnsureFolder(movieDir);
-            changed |= WriteStrm(Path.Combine(movieDir, folderName + ".strm"), urlFor(source));
+            var changed = TryWrite(movieDir, () => EnsureFolder(movieDir));
+            changed |= TryWrite(movieDir, () => WriteStrm(Path.Combine(movieDir, folderName + ".strm"), urlFor(source)));
             if (changed)
             {
                 changedFolders.Add(movieDir);
@@ -64,10 +64,11 @@ public class StrmFiles
         foreach (var (showFolder, files) in plan.Shows)
         {
             var showDir = Path.Combine(friendDir, showFolder);
-            var changed = EnsureFolder(showDir);
+            var changed = TryWrite(showDir, () => EnsureFolder(showDir));
             foreach (var (relative, source) in files)
             {
-                changed |= WriteStrm(Path.Combine(showDir, relative), urlFor(source));
+                var file = Path.Combine(showDir, relative);
+                changed |= TryWrite(file, () => WriteStrm(file, urlFor(source)));
             }
 
             if (changed)
@@ -101,7 +102,7 @@ public class StrmFiles
                 File.Delete(file);
                 removed++;
             }
-            catch (IOException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _logger.LogWarning(ex, "Jellyshare: could not remove {File}", file);
             }
@@ -121,6 +122,23 @@ public class StrmFiles
         }
 
         return removed;
+    }
+
+    /// <summary>
+    /// One file the disk refuses (a name it doesn't allow, a file in use) is skipped, so it can't
+    /// stop everything after it from syncing.
+    /// </summary>
+    private bool TryWrite(string path, Func<bool> write)
+    {
+        try
+        {
+            return write();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            _logger.LogWarning(ex, "Jellyshare: could not write {Path}", path);
+            return false;
+        }
     }
 
     /// <summary>Creates the folder; drops an earlier version's marker. Returns true if it was new.</summary>

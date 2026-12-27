@@ -1,6 +1,9 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Security.Claims;
 using Jellyfin.Plugin.Jellyshare.Configuration;
+using Jellyfin.Plugin.Jellyshare.Remote;
 using MediaBrowser.Controller.Entities;
 
 namespace Jellyfin.Plugin.Jellyshare.Sharing;
@@ -43,15 +46,29 @@ public static class ReshareRules
 
     /// <summary>The registration of a user from a friend's server that gets friends' libraries passed on.</summary>
     public static SharePeer? PeerSharingFriendsLibraries(Guid userId) =>
-        Plugin.Instance?.Configuration.Peers.FirstOrDefault(p => p.UserId == userId && p.ShareFriendsLibraries);
-
-    /// <summary>True if this user is one a friend's server logs in as (rather than someone using this server).</summary>
-    public static bool IsPeerUser(Guid userId) =>
-        Plugin.Instance?.Configuration.Peers.Any(p => p.UserId == userId) ?? false;
+        Plugin.Instance?.Configuration.Peers.FirstOrDefault(p => !p.IsKey && p.UserId == userId && p.ShareFriendsLibraries);
 
     /// <summary>
-    /// True for a friend's user: one a friend's Jellyshare registered with. They only reach
+    /// True for a friend's server or user, rather than someone using this server: a user a friend's
+    /// Jellyshare registered with, or any request made by a Jellyshare, which also covers one you
+    /// revoked or that couldn't register because direct links are off here. They only reach
     /// friends' media through the friends-of-friends rules.
     /// </summary>
-    public static bool IsFriendUser(Guid userId) => IsPeerUser(userId);
+    public static bool IsFriend(ClaimsPrincipal user) =>
+        IsFriend(user, Plugin.Instance?.Configuration.Peers ?? Enumerable.Empty<SharePeer>());
+
+    /// <summary>
+    /// As above. Keys don't count: they have no user, and neither do requests with one of
+    /// Jellyfin's own API keys, which would otherwise look like them.
+    /// </summary>
+    public static bool IsFriend(ClaimsPrincipal user, IEnumerable<SharePeer> peers) =>
+        string.Equals(user.FindFirst("Jellyfin-Client")?.Value, FriendClient.ClientName, StringComparison.OrdinalIgnoreCase)
+        || (TryGetUserId(user, out var userId) && peers.Any(p => !p.IsKey && p.UserId == userId));
+
+    /// <summary>
+    /// The user a request is logged in as; false without a login. An API key counts as a login but
+    /// has no user, so its id is empty.
+    /// </summary>
+    public static bool TryGetUserId(ClaimsPrincipal user, out Guid userId) =>
+        Guid.TryParse(user.FindFirst("Jellyfin-UserId")?.Value, out userId);
 }

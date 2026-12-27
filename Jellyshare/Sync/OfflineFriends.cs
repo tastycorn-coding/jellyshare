@@ -38,6 +38,9 @@ public class OfflineFriends : IHostedService, IDisposable
     private static readonly TimeSpan CheckInterval = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan PingTimeout = TimeSpan.FromSeconds(20);
 
+    /// <summary>With nothing changed, items are still gone over this often, in case a refresh dropped a tag.</summary>
+    private static readonly TimeSpan RecheckInterval = TimeSpan.FromHours(1);
+
     private readonly ILibraryManager _libraryManager;
     private readonly IUserManager _userManager;
     private readonly FriendClient _friendClient;
@@ -46,6 +49,8 @@ public class OfflineFriends : IHostedService, IDisposable
     private readonly SemaphoreSlim _applyLock = new(1, 1);
     private readonly CancellationTokenSource _stop = new();
     private Task? _loop;
+    private HashSet<Guid>? _applied;
+    private DateTime _appliedAt;
 
     public OfflineFriends(ILibraryManager libraryManager, IUserManager userManager, FriendClient friendClient, ILogger<OfflineFriends> logger)
     {
@@ -126,9 +131,11 @@ public class OfflineFriends : IHostedService, IDisposable
         try
         {
             var offline = OfflineFriendIds();
+            _applied = null;
             var tagged = _libraryManager.GetItemList(new InternalItemsQuery { Tags = new[] { Tag }, Recursive = true }).ToList();
             if (offline.Count == 0 && tagged.Count == 0)
             {
+                (_applied, _appliedAt) = (offline, DateTime.UtcNow);
                 return 0;
             }
 
@@ -153,6 +160,7 @@ public class OfflineFriends : IHostedService, IDisposable
                 }
             }
 
+            (_applied, _appliedAt) = (offline, DateTime.UtcNow);
             return changed;
         }
         finally
@@ -193,7 +201,6 @@ public class OfflineFriends : IHostedService, IDisposable
         try
         {
             // Whatever was offline when the server stopped stays hidden until a check says otherwise.
-            await ApplyAllAsync(cancellationToken).ConfigureAwait(false);
             while (!cancellationToken.IsCancellationRequested)
             {
                 try
@@ -232,10 +239,17 @@ public class OfflineFriends : IHostedService, IDisposable
             changed |= Report(friends[i].Id, results[i], now);
         }
 
-        // Also catches users added since, and the setting being switched.
-        if (changed || OfflineFriendIds().Count > 0)
+        // Going over every item is only needed when who's offline changed, which includes the
+        // setting being switched and the first check after a start.
+        var offline = OfflineFriendIds();
+        if (changed || _applied is not { } applied || !applied.SetEquals(offline)
+            || (offline.Count > 0 && now - _appliedAt > RecheckInterval))
         {
             await ApplyAllAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else if (offline.Count > 0)
+        {
+            await BlockTagForAllUsersAsync().ConfigureAwait(false); // users added since
         }
     }
 
@@ -254,7 +268,7 @@ public class OfflineFriends : IHostedService, IDisposable
     {
         var hide = new HashSet<Guid>();
         var series = new HashSet<Guid>();
-        foreach (var video in NewMediaVisibility.JellyshareItems(_libraryManager))
+        foreach (var video in JellyshareLibrary.Items(_libraryManager, BaseItemKind.Movie, BaseItemKind.Episode).OfType<Video>())
         {
             if (!DirectRouter.TryParseStreamPath(video.ShortcutPath, out var friendId, out _) || !offline.Contains(friendId))
             {
@@ -274,13 +288,9 @@ public class OfflineFriends : IHostedService, IDisposable
         }
 
         // Every real episode of those shows, yours and other friends' included.
-        var episodes = _libraryManager.GetItemList(new InternalItemsQuery
-            {
-                IncludeItemTypes = new[] { BaseItemKind.Episode },
-                AncestorIds = series.ToArray(),
-                Recursive = true,
-                IsVirtualItem = false,
-            })
+        var query = JellyshareLibrary.ReadOnlyQuery(BaseItemKind.Episode);
+        query.AncestorIds = series.ToArray();
+        var episodes = _libraryManager.GetItemList(query)
             .OfType<Episode>()
             .Select(e => (e.SeasonId, e.SeriesId, hide.Contains(e.Id)));
 

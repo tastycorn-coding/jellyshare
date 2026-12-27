@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -9,6 +10,7 @@ using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.Jellyshare.Configuration;
+using Jellyfin.Plugin.Jellyshare.Sharing;
 
 namespace Jellyfin.Plugin.Jellyshare.Remote;
 
@@ -21,11 +23,26 @@ public class FriendClient
 
     public const string StreamClientName = "JellyshareStream";
 
+    /// <summary>For redirects away from the friend's server; only connects to public addresses.</summary>
+    public const string RedirectClientName = "JellyshareRedirect";
+
+    /// <summary>What Jellyshare calls itself when it logs in to a friend's server.</summary>
+    public const string ClientName = "Jellyshare";
+
     private static readonly string ClientVersion = typeof(FriendClient).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
     private const int PageSize = 1000;
 
-    /// <summary>Far above any real subtitle file.</summary>
-    private const int MaxSubtitleBytes = 10 * 1024 * 1024;
+    /// <summary>Pages of one list fetched at the same time; more would burden the friend's server.</summary>
+    private const int PagesAtOnce = 3;
+
+    // Far above any real library or answer, so a broken or hostile server can't fill memory.
+    private const int MaxItems = 500_000;
+    private const int MaxPages = 5_000;
+    private const long MaxAnswerBytes = 4 * 1024 * 1024;
+    private const long MaxPageBytes = 64 * 1024 * 1024;
+    private const long MaxResharedBytes = 256 * 1024 * 1024;
+
+    private const string NotJellyfin = "That address answered with a web page, not Jellyfin. Check the address, and whether something in front of it (such as Cloudflare Access) asks for a login.";
 
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
@@ -48,12 +65,22 @@ public class FriendClient
         using var response = await Client().SendAsync(request, cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
-            throw new FriendServerException(response.StatusCode == System.Net.HttpStatusCode.Unauthorized
+            // Their own wording is left out: it ends up on the settings page.
+            throw new FriendServerException(response.StatusCode == HttpStatusCode.Unauthorized
                 ? "The friend's server rejected that username or password."
-                : $"The friend's server answered {(int)response.StatusCode} {response.ReasonPhrase}.");
+                : $"The friend's server answered {(int)response.StatusCode} ({response.StatusCode}).");
         }
 
-        var auth = await response.Content.ReadFromJsonAsync<AuthResult>(JsonOptions, cancellationToken).ConfigureAwait(false);
+        AuthResult? auth;
+        try
+        {
+            auth = await response.Content.ReadFromJsonAsync<AuthResult>(JsonOptions, cancellationToken).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            throw new FriendServerException(NotJellyfin);
+        }
+
         if (auth?.AccessToken is null || auth.User?.Id is null)
         {
             throw new FriendServerException("The friend's server sent an unexpected login response.");
@@ -61,6 +88,42 @@ public class FriendClient
 
         friend.AccessToken = auth.AccessToken;
         friend.RemoteUserId = auth.User.Id;
+    }
+
+    /// <summary>
+    /// Checks the read-only key a friend made for you, and whether apps may stream straight from
+    /// them. The key itself also signs direct links, so there is nothing to register.
+    /// </summary>
+    public async Task CheckKeyAsync(FriendServer friend, CancellationToken cancellationToken)
+    {
+        if (!ShareKey.TryParse(friend.ShareKey, out var id, out var secret))
+        {
+            throw new FriendServerException("That isn't a Jellyshare key; they start with " + ShareKey.Prefix + ".");
+        }
+
+        using var request = NewRequest(HttpMethod.Get, friend, "Jellyshare/Shared", token: null);
+        using var response = await Client().SendAsync(request, cancellationToken).ConfigureAwait(false);
+        ThrowIfKeyRefused(response);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            throw new FriendServerException("Their server doesn't take keys. They need the latest Jellyshare; check the address too.");
+        }
+
+        response.EnsureSuccessStatusCode();
+        KeyStatusResult? status;
+        try
+        {
+            status = await response.Content.ReadFromJsonAsync<KeyStatusResult>(JsonOptions, cancellationToken).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            throw new FriendServerException(NotJellyfin);
+        }
+
+        var direct = status?.Direct ?? false;
+        friend.PeerId = direct ? id.ToString("N") : string.Empty;
+        friend.PeerSecret = direct ? secret : string.Empty;
+        friend.AllowsReshare = status?.AllowReshare ?? false;
     }
 
     /// <summary>
@@ -73,6 +136,7 @@ public class FriendClient
         request.Content = JsonContent.Create(new { ServerId = serverId, ServerName = serverName });
 
         using var response = await Client().SendAsync(request, cancellationToken).ConfigureAwait(false);
+        ThrowIfTroubled(response);
         if (!response.IsSuccessStatusCode)
         {
             friend.PeerId = string.Empty;
@@ -123,9 +187,17 @@ public class FriendClient
     /// <summary>
     /// Makes sure direct links to this friend work: checks an existing registration, and
     /// registers if there is none or it was revoked. Returns whether direct links are available.
+    /// Throws if their server is only having trouble right now: that says nothing about the
+    /// registration, and registering again would cut off anyone watching over the current one.
     /// </summary>
     public async Task<bool> EnsurePeerAsync(FriendServer friend, string serverId, string serverName, CancellationToken cancellationToken)
     {
+        if (friend.UsesKey)
+        {
+            await CheckKeyAsync(friend, cancellationToken).ConfigureAwait(false);
+            return DirectRouter.CanLinkDirectly(friend);
+        }
+
         if (!string.IsNullOrEmpty(friend.PeerId))
         {
             using var request = NewRequest(HttpMethod.Get, friend, "Jellyshare/Peer/" + Uri.EscapeDataString(friend.PeerId), friend.AccessToken);
@@ -136,6 +208,8 @@ public class FriendClient
                 friend.AllowsReshare = status?.AllowReshare ?? false;
                 return true;
             }
+
+            ThrowIfTroubled(response);
         }
 
         friend.AllowsReshare = false;
@@ -148,60 +222,105 @@ public class FriendClient
     /// </summary>
     public async Task<List<RemoteItem>?> GetResharedItemsAsync(FriendServer friend, string itemType, CancellationToken cancellationToken)
     {
-        using var request = NewRequest(HttpMethod.Get, friend, "Jellyshare/Reshare/Items?type=" + itemType, friend.AccessToken);
-        using var response = await Client().SendAsync(request, cancellationToken).ConfigureAwait(false);
+        using var request = NewRequest(HttpMethod.Get, friend, (friend.UsesKey ? "Jellyshare/Shared/FriendsItems?type=" : "Jellyshare/Reshare/Items?type=") + itemType, friend.AccessToken);
+        using var response = await Client(MaxResharedBytes).SendAsync(request, cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             return null;
         }
 
         var result = await response.Content.ReadFromJsonAsync<ItemsResult>(JsonOptions, cancellationToken).ConfigureAwait(false);
-        return result?.Items ?? new List<RemoteItem>();
+        return Usable(result?.Items ?? new List<RemoteItem>());
     }
 
     /// <summary>
-    /// Lists every item of one type (Movie, Series, Episode) the friend's user can see.
-    /// Movies and episodes come with their streams, to find separate subtitle files.
+    /// Lists every item of one type (Movie, Series, Episode) the friend's user can see. The first
+    /// page says how many there are; the rest are fetched a few at a time. With a key it is one
+    /// short list, made by their Jellyshare.
     /// </summary>
     public async Task<List<RemoteItem>> GetItemsAsync(FriendServer friend, string itemType, CancellationToken cancellationToken)
     {
-        var fields = itemType == "Series" ? "ProviderIds,Path" : "ProviderIds,Path,MediaStreams";
-        var all = new List<RemoteItem>();
-        var start = 0;
-        while (true)
+        if (friend.UsesKey)
         {
-            var path = string.Format(
-                CultureInfo.InvariantCulture,
-                "Items?userId={0}&IncludeItemTypes={1}&Recursive=true&Fields={2}&EnableImages=false&EnableUserData=false&StartIndex={3}&Limit={4}",
-                Uri.EscapeDataString(friend.RemoteUserId),
-                itemType,
-                fields,
-                start,
-                PageSize);
-
-            using var request = NewRequest(HttpMethod.Get, friend, path, friend.AccessToken);
-            using var response = await Client().SendAsync(request, cancellationToken).ConfigureAwait(false);
-            if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
-            {
-                throw new FriendServerException("Login expired or was revoked. Click Reconnect and enter the password again.");
-            }
-
+            using var request = NewRequest(HttpMethod.Get, friend, "Jellyshare/Shared/Items?type=" + itemType, token: null);
+            using var response = await Client(MaxResharedBytes).SendAsync(request, cancellationToken).ConfigureAwait(false);
+            ThrowIfKeyRefused(response);
             response.EnsureSuccessStatusCode();
-            var page = await response.Content.ReadFromJsonAsync<ItemsResult>(JsonOptions, cancellationToken).ConfigureAwait(false);
-            if (page?.Items is null || page.Items.Count == 0)
-            {
-                break;
-            }
-
-            all.AddRange(page.Items);
-            start += page.Items.Count;
-            if (start >= page.TotalRecordCount)
-            {
-                break;
-            }
+            var shared = await response.Content.ReadFromJsonAsync<ItemsResult>(JsonOptions, cancellationToken).ConfigureAwait(false);
+            return Usable(shared?.Items ?? new List<RemoteItem>());
         }
 
-        return all;
+        var first = await GetPageAsync(friend, itemType, 0, PageSize, count: true, cancellationToken).ConfigureAwait(false);
+        var firstItems = first.Items ?? new List<RemoteItem>();
+        var starts = PageStarts(firstItems.Count, first.TotalRecordCount);
+
+        var pages = new List<RemoteItem>?[starts.Count + 1];
+        pages[0] = firstItems;
+        await Parallel.ForEachAsync(
+            Enumerable.Range(0, starts.Count),
+            new ParallelOptions { MaxDegreeOfParallelism = PagesAtOnce, CancellationToken = cancellationToken },
+            async (i, token) =>
+            {
+                var page = await GetPageAsync(friend, itemType, starts[i], firstItems.Count, count: false, token).ConfigureAwait(false);
+                pages[i + 1] = page.Items;
+            }).ConfigureAwait(false);
+
+        return Usable(pages.SelectMany(p => p ?? new List<RemoteItem>()));
+    }
+
+    /// <summary>
+    /// Where each page after the first starts. Steps by what the first page really held, in case
+    /// their server gives fewer than asked for. Refuses numbers no real library has.
+    /// </summary>
+    public static List<int> PageStarts(int firstPageCount, int total)
+    {
+        var starts = new List<int>();
+        if (firstPageCount <= 0 || total <= firstPageCount)
+        {
+            return starts;
+        }
+
+        if (total > MaxItems || total / firstPageCount > MaxPages)
+        {
+            throw new FriendServerException(string.Format(CultureInfo.InvariantCulture, "Their server says it has {0} items of one kind, more than Jellyshare imports.", total));
+        }
+
+        for (var start = firstPageCount; start < total; start += firstPageCount)
+        {
+            starts.Add(start);
+        }
+
+        return starts;
+    }
+
+    /// <summary>Drops entries without a Jellyfin id and ones listed twice (an item that moved between pages).</summary>
+    public static List<RemoteItem> Usable(IEnumerable<RemoteItem?> items)
+    {
+        var seen = new HashSet<Guid>();
+        return items.OfType<RemoteItem>().Where(i => Guid.TryParse(i.Id, out var id) && seen.Add(id)).ToList();
+    }
+
+    private async Task<ItemsResult> GetPageAsync(FriendServer friend, string itemType, int start, int limit, bool count, CancellationToken cancellationToken)
+    {
+        // Sorted all the way down, so no item falls between two pages. Counting is only needed once.
+        var path = string.Format(
+            CultureInfo.InvariantCulture,
+            "Items?userId={0}&IncludeItemTypes={1}&Recursive=true&Fields=ProviderIds,Path&EnableImages=false&EnableUserData=false&SortBy=SeriesSortName,SortName,DateCreated&SortOrder=Ascending&StartIndex={2}&Limit={3}&EnableTotalRecordCount={4}",
+            Uri.EscapeDataString(friend.RemoteUserId),
+            itemType,
+            start,
+            limit,
+            count ? "true" : "false");
+
+        using var request = NewRequest(HttpMethod.Get, friend, path, friend.AccessToken);
+        using var response = await Client(MaxPageBytes).SendAsync(request, cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            throw new FriendServerException("Login expired or was revoked. Click Reconnect and enter the password again.");
+        }
+
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<ItemsResult>(JsonOptions, cancellationToken).ConfigureAwait(false) ?? new ItemsResult();
     }
 
     /// <summary>
@@ -225,44 +344,6 @@ public class FriendClient
     }
 
     /// <summary>
-    /// Fetches one of a friend's separate subtitle files when someone picks it, in the format the
-    /// app wants (the friend's Jellyfin converts). For a friend-of-a-friend item, the friend
-    /// fetches it from the owner in turn.
-    /// </summary>
-    public async Task<byte[]> FetchSubtitleAsync(FriendServer friend, string remoteItemId, int index, string format, bool viaFriend, CancellationToken cancellationToken)
-    {
-        var id = Uri.EscapeDataString(remoteItemId);
-        var path = viaFriend
-            ? string.Format(CultureInfo.InvariantCulture, "Jellyshare/Reshare/Subtitles/{0}/{1}?format={2}", id, index, Uri.EscapeDataString(format))
-            : string.Format(CultureInfo.InvariantCulture, "Videos/{0}/{0}/Subtitles/{1}/Stream.{2}", id, index, Uri.EscapeDataString(format));
-
-        using var request = NewRequest(HttpMethod.Get, friend, path, friend.AccessToken);
-        using var response = await Client().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-        if (response.Content.Headers.ContentLength > MaxSubtitleBytes)
-        {
-            throw new HttpRequestException("Subtitle file too large.");
-        }
-
-        // Read with a limit: a broken or hostile server can't fill memory.
-        await using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        using var copy = new System.IO.MemoryStream();
-        var buffer = new byte[81920];
-        int read;
-        while ((read = await body.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
-        {
-            if (copy.Length + read > MaxSubtitleBytes)
-            {
-                throw new HttpRequestException("Subtitle file too large.");
-            }
-
-            copy.Write(buffer, 0, read);
-        }
-
-        return copy.ToArray();
-    }
-
-    /// <summary>
     /// Opens the original file of a friend's item, passing through Range so seeking works.
     /// The caller disposes the response.
     ///
@@ -274,25 +355,29 @@ public class FriendClient
     {
         var path = string.Format(
             CultureInfo.InvariantCulture,
-            "Videos/{0}/stream?static=true&mediaSourceId={0}",
+            friend.UsesKey ? "Jellyshare/Shared/Stream/{0}" : "Videos/{0}/stream?static=true&mediaSourceId={0}",
             Uri.EscapeDataString(remoteItemId));
 
         using var request = NewRequest(method, friend, path, friend.AccessToken);
         AddRange(request, range);
+        var friendServer = request.RequestUri!;
+        var current = friendServer;
 
         var response = await StreamClient().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         for (var hops = 0; hops < 3 && IsRedirect(response) && response.Headers.Location is { } location; hops++)
         {
-            var next = location.IsAbsoluteUri ? location : new Uri(request.RequestUri!, location);
+            var next = new Uri(current, location);
             response.Dispose();
-            if (!Sharing.NetworkRules.IsSafeRedirect(request.RequestUri!, next))
+            if (!NetworkRules.IsSafeRedirect(friendServer, next))
             {
                 throw new HttpRequestException("Their server redirected to an address Jellyshare won't fetch from: " + next.GetLeftPart(UriPartial.Authority));
             }
 
             using var follow = new HttpRequestMessage(method, next);
             AddRange(follow, range);
-            response = await StreamClient().SendAsync(follow, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            var client = NetworkRules.IsSameServer(friendServer, next) ? StreamClient() : _httpClientFactory.CreateClient(RedirectClientName);
+            response = await client.SendAsync(follow, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            current = next;
         }
 
         return response;
@@ -309,7 +394,30 @@ public class FriendClient
         }
     }
 
-    private HttpClient Client() => _httpClientFactory.CreateClient(HttpClientName);
+    /// <summary>Fails for a server or tunnel error (5xx), as an unreachable server would.</summary>
+    private static void ThrowIfTroubled(HttpResponseMessage response)
+    {
+        if ((int)response.StatusCode >= 500)
+        {
+            response.EnsureSuccessStatusCode();
+        }
+    }
+
+    private static void ThrowIfKeyRefused(HttpResponseMessage response)
+    {
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            throw new FriendServerException("Their server refused the key: it was revoked, or part of it is missing. Ask them for a new one.");
+        }
+    }
+
+    /// <summary>For API calls. An answer over <paramref name="maxBytes"/>, once unpacked, is refused.</summary>
+    private HttpClient Client(long maxBytes = MaxAnswerBytes)
+    {
+        var client = _httpClientFactory.CreateClient(HttpClientName);
+        client.MaxResponseContentBufferSize = maxBytes;
+        return client;
+    }
 
     /// <summary>Doesn't follow redirects by itself; see <see cref="OpenStreamAsync"/>.</summary>
     private HttpClient StreamClient() => _httpClientFactory.CreateClient(StreamClientName);
@@ -318,13 +426,17 @@ public class FriendClient
     {
         var request = new HttpRequestMessage(method, friend.Url.TrimEnd('/') + "/" + path);
 
-        var auth = $"MediaBrowser Client=\"Jellyshare\", Device=\"Jellyshare plugin\", DeviceId=\"jellyshare-{friend.Id:N}\", Version=\"{ClientVersion}\"";
+        var auth = $"MediaBrowser Client=\"{ClientName}\", Device=\"Jellyshare plugin\", DeviceId=\"jellyshare-{friend.Id:N}\", Version=\"{ClientVersion}\"";
         if (!string.IsNullOrEmpty(token))
         {
             auth += $", Token=\"{token}\"";
         }
 
         request.Headers.TryAddWithoutValidation("Authorization", auth);
+        if (friend.UsesKey && path.StartsWith("Jellyshare/Shared", StringComparison.Ordinal))
+        {
+            request.Headers.TryAddWithoutValidation(ShareKey.HeaderName, friend.ShareKey);
+        }
 
         // Optional Cloudflare Access service token, for tunnels protected by Access.
         if (!string.IsNullOrEmpty(friend.CfAccessClientId))
@@ -353,6 +465,13 @@ public class FriendClient
         public string? PeerId { get; set; }
 
         public string? Secret { get; set; }
+
+        public bool AllowReshare { get; set; }
+    }
+
+    private sealed class KeyStatusResult
+    {
+        public bool Direct { get; set; }
 
         public bool AllowReshare { get; set; }
     }
@@ -400,20 +519,6 @@ public class RemoteItem
     [JsonPropertyName("ProviderIds")]
     public Dictionary<string, string>? ProviderIds { get; set; }
 
-    /// <summary>Gets or sets the item's streams (movies and episodes). Only separate subtitle files are used.</summary>
-    public List<RemoteStream>? MediaStreams { get; set; }
-
-    /// <summary>Separate text subtitle files Jellyshare can copy (not ones inside the video, not image subtitles).</summary>
-    /// <summary>
-    /// Text subtitles, in separate files or inside the video. The friend's server serves both, so
-    /// this server never reads the whole video just to get a subtitle out of it.
-    /// </summary>
-    public List<RemoteStream> TextSubtitles() =>
-        MediaStreams?.Where(s => string.Equals(s.Type, "Subtitle", StringComparison.OrdinalIgnoreCase)
-                && RemoteStream.SidecarExtension(s.Codec) is not null)
-            .ToList()
-        ?? new List<RemoteStream>();
-
     public string? GetProviderId(string key)
     {
         if (ProviderIds is null)
@@ -431,42 +536,6 @@ public class RemoteItem
 
         return null;
     }
-}
-
-/// <summary>One stream of a friend's item, as their server lists it.</summary>
-public class RemoteStream
-{
-    public string? Type { get; set; }
-
-    public int Index { get; set; }
-
-    public string? Codec { get; set; }
-
-    public string? Language { get; set; }
-
-    public string? Title { get; set; }
-
-    public bool IsExternal { get; set; }
-
-    public bool IsDefault { get; set; }
-
-    public bool IsForced { get; set; }
-
-    public bool IsHearingImpaired { get; set; }
-
-    /// <summary>
-    /// The file extension for a text subtitle format Jellyshare copies as is, or null for
-    /// formats it skips (image subtitles such as .sup and .sub/.idx).
-    /// </summary>
-    public static string? SidecarExtension(string? codec) => codec?.ToLowerInvariant() switch
-    {
-        "srt" or "subrip" => "srt",
-        "ass" => "ass",
-        "ssa" => "ssa",
-        "vtt" or "webvtt" => "vtt",
-        "mov_text" => "srt", // MP4's text subtitles; the friend converts
-        _ => null,
-    };
 }
 
 public class FriendServerException : Exception

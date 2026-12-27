@@ -133,6 +133,19 @@ public sealed class StrmFilesTests : IDisposable
     }
 
     [Fact]
+    public void One_file_the_disk_refuses_doesnt_stop_the_rest()
+    {
+        File.WriteAllText(Path.Combine(_root, "Heat (1995)"), "a file where the folder should go");
+
+        _files.WriteMovies(_root, new Dictionary<string, MovieSource> { ["Heat (1995)"] = new("m1", false), ["Alien (1979)"] = new("m2", false) }, s => Url(_alice, s.ItemId), new HashSet<string>());
+        Assert.True(File.Exists(Path.Combine(_root, "Alien (1979)", "Alien (1979).strm")));
+
+        var season = Path.Combine("Season 01", "x.strm");
+        Write(Plan(("Heat (1995)", season, _alice, "a1"), ("Lost (2004)", season, _alice, "a2")));
+        Assert.True(File.Exists(Path.Combine(_root, "Lost (2004)", season)));
+    }
+
+    [Fact]
     public void Friend_folders_are_named_after_friends()
     {
         var twin = new FriendServer { Name = "Alice" };

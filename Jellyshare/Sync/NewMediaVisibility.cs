@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -56,9 +55,12 @@ public class NewMediaVisibility : IHostedService
     public async Task<int> ApplyAllAsync(CancellationToken cancellationToken)
     {
         var changed = 0;
-        foreach (var video in JellyshareItems())
+        foreach (var video in JellyshareLibrary.Items(_libraryManager, Kinds).OfType<Video>())
         {
-            if (await ApplyToItemAsync(video, cancellationToken).ConfigureAwait(false))
+            // The list is for deciding only; what gets saved is the complete item.
+            if (WantedDate(video) is not null
+                && _libraryManager.GetItemById(video.Id) is Video full
+                && await ApplyToItemAsync(full, cancellationToken).ConfigureAwait(false))
             {
                 changed++;
             }
@@ -82,75 +84,9 @@ public class NewMediaVisibility : IHostedService
         }
     }
 
-    private IEnumerable<Video> JellyshareItems() => JellyshareItems(_libraryManager);
-
-    /// <summary>
-    /// Jellyshare's movies and episodes. Queried under the Jellyshare folders when Jellyfin knows
-    /// them, so a big library isn't walked item by item.
-    /// </summary>
-    internal static IEnumerable<Video> JellyshareItems(ILibraryManager libraryManager)
-    {
-        var config = Plugin.Instance?.Configuration;
-        var roots = new[] { config?.LibraryPath, config?.ShowsLibraryPath }
-            .Where(r => !string.IsNullOrWhiteSpace(r))
-            .Select(r => Path.TrimEndingDirectorySeparator(Path.GetFullPath(r!.Trim())))
-            .ToList();
-        if (roots.Count == 0)
-        {
-            return Enumerable.Empty<Video>();
-        }
-
-        var folders = roots.Select(r => libraryManager.FindByPath(r, true)).ToList();
-        var query = new InternalItemsQuery { IncludeItemTypes = Kinds, Recursive = true, IsVirtualItem = false };
-        if (folders.All(f => f is not null))
-        {
-            query.AncestorIds = folders.Select(f => f!.Id).ToArray();
-            var fast = libraryManager.GetItemList(query).OfType<Video>().Where(v => v.IsShortcut).ToList();
-            if (fast.Count > 0)
-            {
-                return fast;
-            }
-
-            query.AncestorIds = Array.Empty<Guid>(); // folder found but not linked as an ancestor: fall back
-        }
-
-        return libraryManager.GetItemList(query)
-            .Where(i => i.Path is not null && roots.Any(r => FriendSyncService.IsInside(i.Path, r)))
-            .OfType<Video>()
-            .Where(v => v.IsShortcut);
-    }
-
     private async Task<bool> ApplyToItemAsync(Video video, CancellationToken cancellationToken)
     {
-        if (!DirectRouter.TryParseStreamPath(video.ShortcutPath, out var friendId, out _))
-        {
-            return false; // not one of ours
-        }
-
-        var hide = Plugin.Instance?.Configuration.Friends.FirstOrDefault(f => f.Id == friendId)?.HideFromNew ?? false;
-        DateTime wanted;
-        if (hide)
-        {
-            if (video.DateCreated == HiddenDate)
-            {
-                return false;
-            }
-
-            wanted = HiddenDate;
-        }
-        else
-        {
-            // Only undo our own change; never rewrite dates Jellyfin chose.
-            if (video.DateCreated != HiddenDate)
-            {
-                return false;
-            }
-
-            wanted = OriginalDate(video.Path);
-        }
-
-        var parent = video.GetParent();
-        if (parent is null)
+        if (WantedDate(video) is not { } wanted || video.GetParent() is not { } parent)
         {
             return false;
         }
@@ -158,6 +94,24 @@ public class NewMediaVisibility : IHostedService
         video.DateCreated = wanted;
         await _libraryManager.UpdateItemAsync(video, parent, ItemUpdateType.MetadataEdit, cancellationToken).ConfigureAwait(false);
         return true;
+    }
+
+    /// <summary>The date added this item should have, or null if it's fine as it is or not one of ours.</summary>
+    private static DateTime? WantedDate(Video video)
+    {
+        if (!DirectRouter.TryParseStreamPath(video.ShortcutPath, out var friendId, out _))
+        {
+            return null;
+        }
+
+        var hide = Plugin.Instance?.Configuration.Friends.FirstOrDefault(f => f.Id == friendId)?.HideFromNew ?? false;
+        var hidden = video.DateCreated == HiddenDate;
+        if (hide == hidden)
+        {
+            return null; // also: never rewrite dates Jellyfin chose, only undo our own change
+        }
+
+        return hide ? HiddenDate : OriginalDate(video.Path);
     }
 
     /// <summary>When Jellyshare wrote the file, which is what Jellyfin uses by default.</summary>

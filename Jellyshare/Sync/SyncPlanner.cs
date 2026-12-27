@@ -16,6 +16,16 @@ namespace Jellyfin.Plugin.Jellyshare.Sync;
 /// </summary>
 public static class SyncPlanner
 {
+    /// <summary>Longest title used in a file name, so title, year, id and extension fit in the 255 a disk allows.</summary>
+    private const int MaxNameLength = 200;
+
+    private const int MaxIdLength = 20;
+
+    /// <summary>More episodes than this in one file is a mistake in the numbering, not a real file.</summary>
+    private const int MaxEpisodesInOneFile = 100;
+
+    private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
+
     // ---------------------------------------------------------------- movies
 
     /// <summary>
@@ -39,7 +49,7 @@ public static class SyncPlanner
             }
 
             var folderName = TitleFolderName(movie.Name, movie.ProductionYear, movie.GetProviderId("Tmdb"), null, movie.GetProviderId("Imdb"));
-            if (wanted.TryAdd(folderName, new MovieSource(movie.Id, viaFriend, movie.TextSubtitles())))
+            if (wanted.TryAdd(folderName, new MovieSource(movie.Id, viaFriend)))
             {
                 claimed.UnionWith(keys);
                 added++;
@@ -58,10 +68,10 @@ public static class SyncPlanner
     {
         duplicates = 0;
         var added = 0;
-        var seriesById = new Dictionary<string, RemoteItem>(StringComparer.OrdinalIgnoreCase);
+        var seriesById = new Dictionary<string, (RemoteItem Show, List<string> Keys)>(StringComparer.OrdinalIgnoreCase);
         foreach (var s in series)
         {
-            seriesById.TryAdd(s.Id, s);
+            seriesById.TryAdd(s.Id, (s, TitleKeys(s.GetProviderId("Tmdb"), s.GetProviderId("Imdb"), s.GetProviderId("Tvdb"), s.Name, s.ProductionYear)));
         }
 
         // Stable order: by show, season, episode, so the same copy wins each sync.
@@ -74,12 +84,12 @@ public static class SyncPlanner
 
         foreach (var episode in ordered)
         {
-            if (!seriesById.TryGetValue(episode.SeriesId!, out var show))
+            if (!seriesById.TryGetValue(episode.SeriesId!, out var known))
             {
                 continue;
             }
 
-            var seriesKeys = TitleKeys(show.GetProviderId("Tmdb"), show.GetProviderId("Imdb"), show.GetProviderId("Tvdb"), show.Name, show.ProductionYear);
+            var (show, seriesKeys) = known;
             var keys = EpisodeKeys(seriesKeys, episode.ParentIndexNumber!.Value, episode.IndexNumber!.Value, episode.IndexNumberEnd, episode.GetProviderId("Tvdb"), episode.GetProviderId("Imdb"));
             if (keys.Any(claimed.Contains))
             {
@@ -89,7 +99,7 @@ public static class SyncPlanner
 
             var showFolder = plan.FolderFor(seriesKeys, () => TitleFolderName(show.Name, show.ProductionYear, show.GetProviderId("Tmdb"), show.GetProviderId("Tvdb"), show.GetProviderId("Imdb")));
             var relative = Path.Combine(SeasonFolderName(episode.ParentIndexNumber.Value), EpisodeFileName(show.Name, episode) + ".strm");
-            if (!plan.TryAdd(showFolder, relative, friend, episode.Id, viaFriend, episode.TextSubtitles()))
+            if (!plan.TryAdd(showFolder, relative, friend, episode.Id, viaFriend))
             {
                 continue; // same file already planned (a duplicate on their own server)
             }
@@ -107,13 +117,19 @@ public static class SyncPlanner
     public static string EpisodeFileName(string seriesName, RemoteItem episode)
     {
         var name = string.Format(CultureInfo.InvariantCulture, "{0} S{1:00}E{2:00}", SafeName(seriesName), episode.ParentIndexNumber, episode.IndexNumber);
-        if (episode.IndexNumberEnd is int end && end > episode.IndexNumber)
+        var first = episode.IndexNumber ?? 0;
+        var last = LastEpisode(first, episode.IndexNumberEnd);
+        if (last > first)
         {
-            name += string.Format(CultureInfo.InvariantCulture, "-E{0:00}", end);
+            name += string.Format(CultureInfo.InvariantCulture, "-E{0:00}", last);
         }
 
         return name;
     }
+
+    /// <summary>The last episode a file covers: its end number if that makes sense, else just the first.</summary>
+    private static int LastEpisode(int first, int? end) =>
+        end is int last && last > first && (long)last - first < MaxEpisodesInOneFile ? last : first;
 
     // ---------------------------------------------------------------- identity keys
 
@@ -147,12 +163,12 @@ public static class SyncPlanner
     }
 
     /// <summary>
-    /// Keys for an episode: every show key Ã— every episode number it covers, plus the episode's own ids.
+    /// Keys for an episode: every show key x every episode number it covers, plus the episode's own ids.
     /// A double episode (E01-E02) claims both numbers, so neither half is imported separately.
     /// </summary>
     public static List<string> EpisodeKeys(List<string> seriesKeys, int season, int episode, int? episodeEnd, string? tvdb, string? imdb)
     {
-        var last = episodeEnd is int end && end > episode ? end : episode;
+        var last = LastEpisode(episode, episodeEnd);
         var keys = new List<string>();
         foreach (var sk in seriesKeys)
         {
@@ -193,49 +209,57 @@ public static class SyncPlanner
         // Jellyfin reads these tags from folder names, so metadata matches the right title.
         if (tvdb is not null)
         {
-            sb.Append(CultureInfo.InvariantCulture, $" [tvdbid-{SafeName(tvdb)}]");
+            sb.Append(CultureInfo.InvariantCulture, $" [tvdbid-{SafeName(tvdb, MaxIdLength)}]");
         }
         else if (tmdb is not null)
         {
-            sb.Append(CultureInfo.InvariantCulture, $" [tmdbid-{SafeName(tmdb)}]");
+            sb.Append(CultureInfo.InvariantCulture, $" [tmdbid-{SafeName(tmdb, MaxIdLength)}]");
         }
         else if (imdb is not null)
         {
-            sb.Append(CultureInfo.InvariantCulture, $" [imdbid-{SafeName(imdb)}]");
+            sb.Append(CultureInfo.InvariantCulture, $" [imdbid-{SafeName(imdb, MaxIdLength)}]");
         }
 
-        return sb.ToString();
+        // Windows drops spaces and dots at the end of a folder name; without them the name stays the same.
+        return sb.ToString().TrimEnd(' ', '.');
     }
 
     /// <summary>
     /// The loopback address a .strm holds. Friend-of-a-friend items carry via=1, so this server
-    /// never passes them on again. The friend's separate subtitle files are listed in it too
-    /// (subs=...), so one file holds the video and its subtitles; see <see cref="StrmSubtitles"/>.
+    /// never passes them on again.
     /// </summary>
-    public static string StrmUrl(string streamBase, FriendServer friend, string remoteItemId, string signingSecret, bool viaFriend = false, IEnumerable<RemoteStream>? subtitles = null) =>
+    public static string StrmUrl(string streamBase, FriendServer friend, string remoteItemId, string signingSecret, bool viaFriend = false) =>
         string.Format(
             CultureInfo.InvariantCulture,
-            "{0}/Jellyshare/Stream/{1:N}/{2}?sig={3}{4}{5}",
+            "{0}/Jellyshare/Stream/{1:N}/{2}?sig={3}{4}",
             streamBase,
             friend.Id,
             Uri.EscapeDataString(remoteItemId),
             StreamSigner.Sign(signingSecret, friend.Id, remoteItemId),
-            viaFriend ? "&" + Sharing.ReshareRules.ViaFriendFlag : string.Empty,
-            StrmSubtitles.QueryPart(subtitles));
+            viaFriend ? "&" + Sharing.ReshareRules.ViaFriendFlag : string.Empty);
 
-    public static string SafeName(string? name)
+    /// <summary>
+    /// A friend's title as part of a file name. Never empty, and never a name like ".." that would
+    /// lead to another folder.
+    /// </summary>
+    public static string SafeName(string? name, int maxLength = MaxNameLength)
     {
-        var invalid = Path.GetInvalidFileNameChars();
-        var cleaned = new string((name ?? string.Empty).Select(c => invalid.Contains(c) ? ' ' : c).ToArray()).Trim().TrimEnd('.');
-        return cleaned.Length == 0 ? "Untitled" : cleaned;
+        var cleaned = string.Join(' ', (name ?? string.Empty).Split(InvalidNameChars)).Trim().TrimEnd('.');
+        if (cleaned.Length > maxLength)
+        {
+            var end = char.IsHighSurrogate(cleaned[maxLength - 1]) ? maxLength - 1 : maxLength; // don't split a character
+            cleaned = cleaned[..end];
+        }
+
+        return cleaned.Trim(' ', '.').Length == 0 ? "Untitled" : cleaned;
     }
 }
 
-/// <summary>A planned movie: the friend's item id, whether it comes from their friend, and its separate subtitles.</summary>
-public sealed record MovieSource(string ItemId, bool ViaFriend, IReadOnlyList<RemoteStream>? Subtitles = null);
+/// <summary>A planned movie: the friend's item id, and whether it comes from their friend.</summary>
+public sealed record MovieSource(string ItemId, bool ViaFriend);
 
-/// <summary>A planned episode file: which friend's item it plays, whether it comes from their friend, and its separate subtitles.</summary>
-public sealed record EpisodeSource(FriendServer Friend, string ItemId, bool ViaFriend, IReadOnlyList<RemoteStream>? Subtitles = null);
+/// <summary>A planned episode file: which friend's item it plays, and whether it comes from their friend.</summary>
+public sealed record EpisodeSource(FriendServer Friend, string ItemId, bool ViaFriend);
 
 /// <summary>Show folder -> (path inside the show -> which friend's episode).</summary>
 public sealed class ShowPlan
@@ -259,7 +283,7 @@ public sealed class ShowPlan
         return folder;
     }
 
-    public bool TryAdd(string showFolder, string relative, FriendServer friend, string itemId, bool viaFriend = false, IReadOnlyList<RemoteStream>? subtitles = null)
+    public bool TryAdd(string showFolder, string relative, FriendServer friend, string itemId, bool viaFriend = false)
     {
         if (!Shows.TryGetValue(showFolder, out var files))
         {
@@ -267,6 +291,6 @@ public sealed class ShowPlan
             Shows[showFolder] = files;
         }
 
-        return files.TryAdd(relative, new EpisodeSource(friend, itemId, viaFriend, subtitles));
+        return files.TryAdd(relative, new EpisodeSource(friend, itemId, viaFriend));
     }
 }

@@ -2,6 +2,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.Linq;
 using System.Net.Http;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.Jellyshare.Configuration;
@@ -47,7 +48,10 @@ public class JellyshareController : ControllerBase
         _logger = logger;
     }
 
-    /// <summary>Adds a friend by logging in to their server. The password is used once and not stored.</summary>
+    /// <summary>
+    /// Adds a friend with the read-only key they made for you, or by logging in to their server
+    /// with a user they made. A password is used once and not stored.
+    /// </summary>
     [HttpPost("Friends")]
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult<object>> AddFriend([FromBody] AddFriendRequest body, CancellationToken cancellationToken)
@@ -57,46 +61,32 @@ public class JellyshareController : ControllerBase
             return BadRequest("Enter the friend's server address, starting with https:// (plain http only works for an address on your own network, so the password isn't sent unencrypted).");
         }
 
+        if (KeyProblem(body.Key) is { } keyProblem)
+        {
+            return BadRequest(keyProblem);
+        }
+
+        if (string.IsNullOrWhiteSpace(body.Key) && string.IsNullOrWhiteSpace(body.Username))
+        {
+            return BadRequest("Enter the key your friend made for you, or a username and password.");
+        }
+
         var friend = new FriendServer
         {
             Name = string.IsNullOrWhiteSpace(body.Name) ? uri.Host : body.Name.Trim(),
             Url = uri.ToString().TrimEnd('/'),
-            Username = body.Username?.Trim() ?? string.Empty,
+            ShareKey = body.Key?.Trim() ?? string.Empty,
+            Username = string.IsNullOrWhiteSpace(body.Key) ? body.Username!.Trim() : string.Empty,
             CfAccessClientId = body.CfAccessClientId?.Trim() ?? string.Empty,
             CfAccessClientSecret = body.CfAccessClientSecret?.Trim() ?? string.Empty,
         };
 
-        return await ConnectAsync(friend, body.Password ?? string.Empty, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>Logs in, sets up direct links if they can, saves the friend and starts a sync.</summary>
-    private async Task<ActionResult<object>> ConnectAsync(FriendServer friend, string password, CancellationToken cancellationToken)
-    {
-        var plugin = Plugin.Instance!;
-        try
+        if (await LogInAsync(friend, body.Password ?? string.Empty, cancellationToken).ConfigureAwait(false) is { } problem)
         {
-            await _friendClient.LoginAsync(friend, password, cancellationToken).ConfigureAwait(false);
-        }
-        catch (FriendServerException ex)
-        {
-            return BadRequest(ex.Message);
-        }
-        catch (HttpRequestException ex)
-        {
-            return BadRequest("Could not reach that address: " + ex.Message);
+            return BadRequest(problem);
         }
 
-        // If the friend runs Jellyshare too, set up direct links. Failure just means relaying.
-        try
-        {
-            await _friendClient.RegisterPeerAsync(friend, _appHost.SystemId, _appHost.FriendlyName, cancellationToken).ConfigureAwait(false);
-        }
-        catch (HttpRequestException ex)
-        {
-            _logger.LogInformation(ex, "Jellyshare: {Friend} did not accept direct-link registration", friend.Name);
-        }
-
-        plugin.Mutate(c => c.Friends = c.Friends.Append(friend).ToList());
+        Plugin.Instance!.Mutate(c => c.Friends = c.Friends.Append(friend).ToList());
 
         // Import their library right away instead of waiting for 3am.
         _taskManager.QueueScheduledTask<SyncTask>();
@@ -104,7 +94,60 @@ public class JellyshareController : ControllerBase
     }
 
     /// <summary>
-    /// Logs in again with a new password, keeping the friend's id, so their movies and episodes
+    /// Checks the key, or logs in and, if they run Jellyshare too, sets up direct links (failing
+    /// that just means relaying). Returns what to tell the admin if the login didn't work, else null.
+    /// </summary>
+    private async Task<string?> LogInAsync(FriendServer friend, string password, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (friend.UsesKey)
+            {
+                await _friendClient.CheckKeyAsync(friend, cancellationToken).ConfigureAwait(false);
+                return null;
+            }
+
+            await _friendClient.LoginAsync(friend, password, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FriendServerException ex)
+        {
+            return ex.Message;
+        }
+        catch (Exception ex) when (IsNetworkTrouble(ex, cancellationToken))
+        {
+            return "Could not reach that address: " + ex.Message;
+        }
+
+        try
+        {
+            await _friendClient.RegisterPeerAsync(friend, _appHost.SystemId, _appHost.FriendlyName, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsNetworkTrouble(ex, cancellationToken))
+        {
+            _logger.LogInformation(ex, "Jellyshare: {Friend} did not accept direct-link registration", friend.Name);
+        }
+
+        return null;
+    }
+
+    /// <summary>What's wrong with a pasted key, or null if it's fine or there is none.</summary>
+    private static string? KeyProblem(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key) || Sharing.ShareKey.TryParse(key, out _, out _))
+        {
+            return null;
+        }
+
+        return Sharing.ShareKey.LooksLikeJellyfinApiKey(key)
+            ? "That is one of Jellyfin's own API keys, which gives full control of your friend's server. Ask them to delete it, and to make you a key on their Jellyshare page instead."
+            : "That doesn't look like a Jellyshare key. Paste all of it, starting with " + Sharing.ShareKey.Prefix + ".";
+    }
+
+    private static bool IsNetworkTrouble(Exception ex, CancellationToken cancellationToken) =>
+        ex is HttpRequestException or JsonException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested);
+
+    /// <summary>
+    /// Logs in again with a new password or key, keeping the friend's id, so their movies and episodes
     /// (and your watched status on them) stay as they are. For when the friend signed out the
     /// Jellyshare device, changed your password, or the login otherwise stopped working.
     /// </summary>
@@ -124,40 +167,49 @@ public class JellyshareController : ControllerBase
             return BadRequest("Their address is plain http over the internet, which would send the password unencrypted. Remove this friend and add them again with their https address.");
         }
 
+        if (KeyProblem(body.Key) is { } keyProblem)
+        {
+            return BadRequest(keyProblem);
+        }
+
+        if (friend.UsesKey && string.IsNullOrWhiteSpace(body.Key) && string.IsNullOrWhiteSpace(body.Username))
+        {
+            return BadRequest("Paste the new key your friend made for you.");
+        }
+
         // Log in on a copy, so a failed attempt leaves the saved login alone.
         var attempt = new FriendServer
         {
             Id = friend.Id,
+            Name = friend.Name,
             Url = friend.Url,
-            Username = string.IsNullOrWhiteSpace(body.Username) ? friend.Username : body.Username.Trim(),
+            ShareKey = body.Key?.Trim() ?? string.Empty,
+            Username = !string.IsNullOrWhiteSpace(body.Key) ? string.Empty
+                : string.IsNullOrWhiteSpace(body.Username) ? friend.Username : body.Username.Trim(),
             CfAccessClientId = friend.CfAccessClientId,
             CfAccessClientSecret = friend.CfAccessClientSecret,
         };
 
-        try
+        if (await LogInAsync(attempt, body.Password ?? string.Empty, cancellationToken).ConfigureAwait(false) is { } problem)
         {
-            await _friendClient.LoginAsync(attempt, body.Password ?? string.Empty, cancellationToken).ConfigureAwait(false);
-        }
-        catch (FriendServerException ex)
-        {
-            return BadRequest(ex.Message);
-        }
-        catch (HttpRequestException ex)
-        {
-            return BadRequest("Could not reach their server: " + ex.Message);
+            return BadRequest(problem);
         }
 
-        try
+        // Going from a login to a key: the login isn't needed any more, so end it on their server.
+        var old = new FriendServer
         {
-            await _friendClient.RegisterPeerAsync(attempt, _appHost.SystemId, _appHost.FriendlyName, cancellationToken).ConfigureAwait(false);
-        }
-        catch (HttpRequestException ex)
-        {
-            _logger.LogInformation(ex, "Jellyshare: {Friend} did not accept direct-link registration", friend.Name);
-        }
+            Id = friend.Id,
+            Url = friend.Url,
+            AccessToken = attempt.UsesKey ? friend.AccessToken : string.Empty,
+            PeerId = friend.PeerId,
+            CfAccessClientId = friend.CfAccessClientId,
+            CfAccessClientSecret = friend.CfAccessClientSecret,
+        };
 
         plugin.Mutate(_ =>
         {
+            friend.ShareKey = attempt.ShareKey;
+            friend.AllowsReshare = attempt.AllowsReshare;
             friend.Username = attempt.Username;
             friend.AccessToken = attempt.AccessToken;
             friend.RemoteUserId = attempt.RemoteUserId;
@@ -165,6 +217,7 @@ public class JellyshareController : ControllerBase
             friend.PeerSecret = attempt.PeerSecret;
             friend.LastSyncResult = "Reconnected.";
         });
+        await _friendClient.SignOffAsync(old, cancellationToken).ConfigureAwait(false);
 
         _taskManager.QueueScheduledTask<SyncTask>();
         return Ok(new { Direct = Sharing.DirectRouter.CanLinkDirectly(friend) });
@@ -293,6 +346,9 @@ public class ReconnectRequest
     public string? Username { get; set; }
 
     public string? Password { get; set; }
+
+    /// <summary>Gets or sets a key the friend made for you, instead of a username and password.</summary>
+    public string? Key { get; set; }
 }
 
 public class AddFriendRequest
@@ -302,7 +358,10 @@ public class AddFriendRequest
     [Required]
     public string? Url { get; set; }
 
-    [Required]
+    /// <summary>Gets or sets the read-only key the friend made for you.</summary>
+    public string? Key { get; set; }
+
+    /// <summary>Gets or sets a username on their server, when there is no key.</summary>
     public string? Username { get; set; }
 
     public string? Password { get; set; }

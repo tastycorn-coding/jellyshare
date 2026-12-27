@@ -101,17 +101,15 @@ public class OneCopy : IHostedService, IDisposable
 
     private void OnItemChanged(object? sender, ItemChangeEventArgs e)
     {
+        // Called for every single item a scan adds, so the quick checks come first.
         var config = Plugin.Instance?.Configuration;
-        if (config is null || !config.Friends.Any(f => f.Enabled))
+        if (e.Item is not (Movie or Episode) || config is null || !config.Friends.Any(f => f.Enabled))
         {
             return;
         }
 
-        var roots = new[] { config.LibraryPath, config.ShowsLibraryPath }
-            .Where(r => !string.IsNullOrWhiteSpace(r))
-            .Select(r => Path.TrimEndingDirectorySeparator(Path.GetFullPath(r.Trim())))
-            .ToList();
-        if (roots.Count > 0 && e.Item is not null && IsYourOwn(e.Item, roots))
+        var roots = JellyshareLibrary.Roots(config);
+        if (roots.Count > 0 && IsYourOwn(e.Item, roots))
         {
             _timer.Change(Quiet, Timeout.InfiniteTimeSpan); // restart the wait
         }

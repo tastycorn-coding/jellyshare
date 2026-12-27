@@ -1,7 +1,6 @@
 using System;
 using System.Linq;
 using Jellyfin.Plugin.Jellyshare.Configuration;
-using Microsoft.AspNetCore.Http;
 
 namespace Jellyfin.Plugin.Jellyshare.Sharing;
 
@@ -51,7 +50,7 @@ public static class DirectRouter
     /// <summary>
     /// Returns a fresh direct link to the friend for this app, or null to relay.
     /// </summary>
-    public static string? GetDirectUrl(string? streamPath, HttpContext httpContext)
+    public static string? GetDirectUrl(string? streamPath, string? app)
     {
         var config = Plugin.Instance?.Configuration;
         if (config is null || !config.SendAppsDirect || !TryParseStreamPath(streamPath, out var friendId, out var remoteItemId))
@@ -60,7 +59,7 @@ public static class DirectRouter
         }
 
         var friend = config.Friends.FirstOrDefault(f => f.Id == friendId && f.Enabled);
-        if (friend is null || !CanLinkDirectly(friend) || IsRelayOnlyApp(config, httpContext))
+        if (friend is null || !CanLinkDirectly(friend) || IsRelayOnlyApp(config.RelayOnlyApps, app))
         {
             return null;
         }
@@ -77,21 +76,10 @@ public static class DirectRouter
         && !string.IsNullOrEmpty(friend.PeerSecret)
         && string.IsNullOrEmpty(friend.CfAccessClientId);
 
-    private static bool IsRelayOnlyApp(PluginConfiguration config, HttpContext httpContext)
-    {
-        if (string.IsNullOrWhiteSpace(config.RelayOnlyApps))
-        {
-            return false;
-        }
-
-        var client = httpContext.User.FindFirst("Jellyfin-Client")?.Value;
-        if (string.IsNullOrEmpty(client))
-        {
-            return false;
-        }
-
-        return config.RelayOnlyApps
+    /// <summary>Whether an app is on the "Apps that always relay" list.</summary>
+    public static bool IsRelayOnlyApp(string? relayOnlyApps, string? app) =>
+        !string.IsNullOrEmpty(app)
+        && (relayOnlyApps ?? string.Empty)
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Any(app => client.Contains(app, StringComparison.OrdinalIgnoreCase));
-    }
+            .Any(listed => app.Contains(listed, StringComparison.OrdinalIgnoreCase));
 }

@@ -38,7 +38,7 @@
                 <h3 style="margin-top:2em">Sharing your library</h3>
                 <div class="checkboxContainer">
                     <label><input is="emby-checkbox" type="checkbox" id="AllowDirectLinks" /><span>Let friends' apps stream straight from this server</span></label>
-                    <div class="fieldDescription">Friends' links only open what the user you made for them can see.</div>
+                    <div class="fieldDescription">Friends' links only open what you share with them. When this is off, video goes through their server first.</div>
                 </div>
                 <div class="inputContainer">
                     <input is="emby-input" type="number" min="5" id="LinkIdleMinutes" label="Link expires after this many minutes without playing" />
@@ -49,9 +49,24 @@
                 <button is="emby-button" type="submit" class="raised button-submit block"><span>Save settings</span></button>
             </form>
 
-            <h3 style="margin-top:2em">Friends' servers watching your library</h3>
-            <p class="fieldDescription">Revoking stops their direct links at once. To stop sharing entirely, also disable the user you made for them.</p>
+            <h3 style="margin-top:2em">Friends watching your library</h3>
+            <p class="fieldDescription">Each friend gets a key of their own. It can only list and play the libraries you tick; it can't change anything or sign in to Jellyfin. Revoking it stops them at once.</p>
             <div id="PeerList"></div>
+
+            <form id="CreateKeyForm" style="margin-top:1.5em">
+                <h3>Make a key for a friend</h3>
+                <div class="inputContainer"><input is="emby-input" type="text" id="KeyName" label="Who is it for?" required /></div>
+                <div class="fieldDescription">Libraries to share</div>
+                <div id="KeyLibraries" style="margin:.3em 0 1em"></div>
+                <button is="emby-button" type="submit" class="raised button-submit block"><span>Make key</span></button>
+            </form>
+            <div id="NewKey" style="display:none;margin-top:1em">
+                <p>Key for <b id="NewKeyName"></b>. Send it to them privately, with this server's address. It is shown only this once.</p>
+                <div style="display:flex;gap:.5em;align-items:center">
+                    <input type="text" id="NewKeyText" readonly aria-label="Key" style="flex:1;font-family:monospace;padding:.5em" />
+                    <button is="emby-button" type="button" id="CopyKey" class="raised">Copy</button>
+                </div>
+            </div>
 
             <h3 style="margin-top:2em">Friends</h3>
             <p class="fieldDescription">Higher in the list wins when two friends have the same movie.</p>
@@ -59,14 +74,22 @@
 
             <form id="AddFriendForm" style="margin-top:1.5em">
                 <h3>Add Friend</h3>
-                <p class="fieldDescription">Ask your friend to create a normal (not administrator) user on their server for you, with access to only the libraries they want to share.</p>
+                <p class="fieldDescription">Ask your friend to make a key for you on their Jellyshare page, and to send you the key and their server address.</p>
                 <div class="inputContainer"><input is="emby-input" type="text" id="FriendName" label="Name (for you)" /></div>
                 <div class="inputContainer"><input is="emby-input" type="url" id="FriendUrl" label="Their server address" required /></div>
-                <div class="inputContainer"><input is="emby-input" type="text" id="FriendUsername" label="Username they made for you" required /></div>
                 <div class="inputContainer">
-                    <input is="emby-input" type="password" id="FriendPassword" label="Password" />
-                    <div class="fieldDescription">Used once to log in; not saved.</div>
+                    <input is="emby-input" type="password" id="FriendKey" label="Key they made for you" autocomplete="off" />
+                    <div class="fieldDescription">Starts with jsk_. Not one of Jellyfin's own API keys: those give full control of a server, so never send or accept one.</div>
                 </div>
+                <details style="margin-bottom:1em">
+                    <summary>They don't run Jellyshare? Use a username instead</summary>
+                    <p class="fieldDescription">Ask them to create a normal (not administrator) user on their server for you, with access to only the libraries they want to share. Leave the key empty.</p>
+                    <div class="inputContainer"><input is="emby-input" type="text" id="FriendUsername" label="Username they made for you" autocomplete="off" /></div>
+                    <div class="inputContainer">
+                        <input is="emby-input" type="password" id="FriendPassword" label="Password" autocomplete="off" />
+                        <div class="fieldDescription">Used once to log in; not saved.</div>
+                    </div>
+                </details>
                 <details style="margin-bottom:1em">
                     <summary>Cloudflare Access (optional)</summary>
                     <div class="inputContainer"><input is="emby-input" type="text" id="CfId" label="Service token client ID" /></div>
@@ -88,14 +111,23 @@
             const page = document.querySelector('#JellysharePage');
 
             function esc(s) {
-                const d = document.createElement('div');
-                d.textContent = s == null ? '' : String(s);
-                return d.innerHTML;
+                // Quotes too: some of these go inside attributes.
+                return (s == null ? '' : String(s)).replace(/[&<>"']/g, function (c) {
+                    return '&#' + c.charCodeAt(0) + ';';
+                });
             }
 
             function errorText(err) {
                 if (err && typeof err.text === 'function') {
-                    return err.text();
+                    return err.text().then(function (text) {
+                        // The server sends its messages as a JSON string.
+                        try {
+                            const parsed = JSON.parse(text);
+                            return typeof parsed === 'string' ? parsed : parsed.title || text;
+                        } catch (e) {
+                            return text;
+                        }
+                    });
                 }
                 return Promise.resolve(String(err));
             }
@@ -107,6 +139,27 @@
                     data: body ? JSON.stringify(body) : undefined,
                     contentType: 'application/json'
                 });
+            }
+
+            function get(path) {
+                return ApiClient.ajax({ type: 'GET', url: ApiClient.getUrl(path), dataType: 'json' });
+            }
+
+            // Ids come with or without dashes, depending on who sends them.
+            function plainId(id) {
+                return String(id).replace(/-/g, '').toLowerCase();
+            }
+
+            function libraryBoxes(libraries, chosen) {
+                const ticked = (chosen || []).map(plainId);
+                return libraries.map(function (l) {
+                    return '<label style="display:inline-flex;gap:.5em;align-items:center;margin-right:1.5em"><input type="checkbox" data-library="' + esc(l.ItemId) + '"'
+                        + (ticked.indexOf(plainId(l.ItemId)) >= 0 ? ' checked' : '') + ' /><span>' + esc(l.Name) + '</span></label>';
+                }).join('') || '<span class="fieldDescription">You have no movie or show libraries yet.</span>';
+            }
+
+            function tickedLibraries(within) {
+                return Array.from(within.querySelectorAll('[data-library]:checked')).map(function (b) { return b.getAttribute('data-library'); });
             }
 
             function renderFriends(config) {
@@ -128,8 +181,8 @@
                         + '<span class="fieldDescription">' + (f.OffersFriendsOfFriends ? '(they share them with you)' : '(not offered by them yet)') + '</span></label>'
                         + (f.AllowsReshare ? '<div class="fieldDescription">They let you pass their library on to your friends.</div>' : '')
                         + '<div data-reconnect-form="' + f.Id + '" style="display:none;gap:.5em;align-items:center;margin-top:.5em">'
-                        + '<input type="password" placeholder="Password for ' + esc(f.Username) + '" style="flex:1" />'
-                        + '<button is="emby-button" type="button" class="raised button-submit" data-reconnect-go="' + f.Id + '">Log in</button></div>'
+                        + '<input type="password" autocomplete="off" placeholder="' + (f.UsesKey ? 'New key from them' : 'Password for ' + esc(f.Username) + ', or a key from them') + '" style="flex:1" />'
+                        + '<button is="emby-button" type="button" class="raised button-submit" data-uses-key="' + f.UsesKey + '" data-reconnect-go="' + f.Id + '">Connect</button></div>'
                         + '</div>'
                         + '<button is="emby-button" type="button" class="raised" data-reconnect="' + f.Id + '">Reconnect</button>'
                         + (i > 0 ? '<button is="emby-button" type="button" class="raised" data-up="' + f.Id + '">Move up</button>' : '')
@@ -138,30 +191,36 @@
                 }).join('');
             }
 
-            function renderPeers(config) {
+            function renderPeers(config, libraries) {
                 const list = page.querySelector('#PeerList');
                 if (!config.Peers.length) {
-                    list.innerHTML = '<p>None yet. A friend\'s server appears here when they add you in their Jellyshare.</p>';
+                    list.innerHTML = '<p>None yet.</p>';
                     return;
                 }
                 list.innerHTML = config.Peers.map(function (p) {
                     return '<div class="listItem" style="display:flex;gap:1em;align-items:center;padding:.5em 0">'
-                        + '<div style="flex:1"><b>' + esc(p.ServerName || 'Unnamed server') + '</b> <span class="fieldDescription">as user ' + esc(p.UserName) + '</span>'
-                        + '<div class="fieldDescription">Registered ' + esc(new Date(p.Created).toLocaleString())
+                        + '<div style="flex:1"><b>' + esc(p.ServerName || 'Unnamed server') + '</b> <span class="fieldDescription">' + (p.IsKey ? 'read-only key' : 'as user ' + esc(p.UserName)) + '</span>'
+                        + '<div class="fieldDescription">' + (p.IsKey ? 'Made ' : 'Registered ') + esc(new Date(p.Created).toLocaleString())
                         + (p.LastUsed ? ' · last played ' + esc(new Date(p.LastUsed).toLocaleString()) : '') + '</div>'
+                        + (p.IsKey ? '<div data-peer-libraries="' + p.Id + '" style="margin-top:.3em">' + libraryBoxes(libraries, p.LibraryIds) + '</div>' : '')
                         + '<label style="display:flex;gap:.5em;align-items:center;margin-top:.3em"><input type="checkbox" data-peer-opt="AllowReshare" data-peer="' + p.Id + '"' + (p.AllowReshare ? ' checked' : '') + ' />'
                         + '<span>Let them pass your library on to their friends (one step, streamed straight from you)</span></label>'
                         + '<label style="display:flex;gap:.5em;align-items:center"><input type="checkbox" data-peer-opt="ShareFriendsLibraries" data-peer="' + p.Id + '"' + (p.ShareFriendsLibraries ? ' checked' : '') + ' />'
                         + '<span>Also share your friends\' libraries with them (only friends who allow it)</span></label>'
                         + '</div>'
-                        + '<button is="emby-button" type="button" class="raised" data-revoke="' + p.Id + '">Revoke</button>'
+                        + '<button is="emby-button" type="button" class="raised" data-is-key="' + p.IsKey + '" data-revoke="' + p.Id + '">Revoke</button>'
                         + '</div>';
                 }).join('');
             }
 
             function load() {
                 Dashboard.showLoadingMsg();
-                ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                Promise.all([ApiClient.getPluginConfiguration(pluginId), get('Library/VirtualFolders')]).then(function (loaded) {
+                    const config = loaded[0];
+                    // Only movies and episodes are shared; a library without a type can hold both.
+                    const libraries = loaded[1].filter(function (l) {
+                        return !l.CollectionType || ['movies', 'tvshows', 'mixed'].indexOf(l.CollectionType) >= 0;
+                    });
                     page.querySelector('#LibraryPath').value = config.LibraryPath || '';
                     page.querySelector('#ShowsLibraryPath').value = config.ShowsLibraryPath || '';
                     page.querySelector('#SendAppsDirect').checked = config.SendAppsDirect;
@@ -171,12 +230,64 @@
                     page.querySelector('#LinkIdleMinutes').value = config.LinkIdleMinutes;
                     page.querySelector('#LinkMaxHours').value = config.LinkMaxHours;
                     renderFriends(config);
-                    renderPeers(config);
+                    renderPeers(config, libraries);
+                    page.querySelector('#KeyLibraries').innerHTML = libraryBoxes(libraries);
                     Dashboard.hideLoadingMsg();
+                }, function (err) {
+                    Dashboard.hideLoadingMsg();
+                    errorText(err).then(function (t) { Dashboard.alert('Could not load the settings: ' + t); });
                 });
             }
 
+            function forgetNewKey() {
+                page.querySelector('#NewKey').style.display = 'none';
+                page.querySelector('#NewKeyText').value = '';
+            }
+
             page.addEventListener('pageshow', load);
+            page.addEventListener('pagehide', forgetNewKey);
+
+            page.querySelector('#CreateKeyForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                forgetNewKey();
+                const name = page.querySelector('#KeyName').value.trim();
+                Dashboard.showLoadingMsg();
+                ApiClient.ajax({
+                    type: 'POST',
+                    url: ApiClient.getUrl('Jellyshare/Keys'),
+                    data: JSON.stringify({ Name: name, LibraryIds: tickedLibraries(page.querySelector('#KeyLibraries')) }),
+                    contentType: 'application/json',
+                    dataType: 'json'
+                }).then(function (made) {
+                    page.querySelector('#CreateKeyForm').reset();
+                    page.querySelector('#NewKeyName').textContent = name;
+                    page.querySelector('#NewKeyText').value = made.Key;
+                    page.querySelector('#NewKey').style.display = 'block';
+                    load();
+                }, function (err) {
+                    Dashboard.hideLoadingMsg();
+                    errorText(err).then(function (t) { Dashboard.alert('Could not make a key: ' + t); });
+                });
+            });
+
+            page.querySelector('#CopyKey').addEventListener('click', function () {
+                const button = this;
+                const box = page.querySelector('#NewKeyText');
+                function said(text) {
+                    button.textContent = text;
+                    setTimeout(function () { button.textContent = 'Copy'; }, 2000);
+                }
+                function oldWay() {
+                    box.select();
+                    said(document.execCommand('copy') ? 'Copied' : 'Press Ctrl+C');
+                }
+                // Browsers only offer the clipboard on https pages; Jellyfin is often plain http at home.
+                if (navigator.clipboard && window.isSecureContext) {
+                    navigator.clipboard.writeText(box.value).then(function () { said('Copied'); }, oldWay);
+                } else {
+                    oldWay();
+                }
+            });
 
             page.querySelector('#JellyshareSettingsForm').addEventListener('submit', function (e) {
                 e.preventDefault();
@@ -204,6 +315,7 @@
                 call('POST', 'Jellyshare/Friends', {
                     Name: page.querySelector('#FriendName').value,
                     Url: page.querySelector('#FriendUrl').value,
+                    Key: page.querySelector('#FriendKey').value,
                     Username: page.querySelector('#FriendUsername').value,
                     Password: page.querySelector('#FriendPassword').value,
                     CfAccessClientId: page.querySelector('#CfId').value,
@@ -229,9 +341,10 @@
                     form.querySelector('input').focus();
                 } else if (reconnectGo) {
                     const id = reconnectGo.getAttribute('data-reconnect-go');
-                    const password = page.querySelector('[data-reconnect-form="' + id + '"] input').value;
+                    const typed = page.querySelector('[data-reconnect-form="' + id + '"] input').value;
+                    const isKey = reconnectGo.getAttribute('data-uses-key') === 'true' || typed.trim().indexOf('jsk_') === 0;
                     Dashboard.showLoadingMsg();
-                    call('POST', 'Jellyshare/Friends/' + id + '/Reconnect', { Password: password }).then(function () {
+                    call('POST', 'Jellyshare/Friends/' + id + '/Reconnect', isKey ? { Key: typed } : { Password: typed }).then(function () {
                         Dashboard.alert('Reconnected. Syncing now.');
                         load();
                     }, function (err) {
@@ -240,7 +353,7 @@
                     });
                 } else if (up) {
                     call('POST', 'Jellyshare/Friends/' + up.getAttribute('data-up') + '/MoveUp').then(load);
-                } else if (remove && confirm('Remove this friend? Their movies and episodes leave your library now, along with your watched status on them. If their login just stopped working, use Reconnect instead.')) {
+                } else if (remove && confirm('Remove this friend? Their movies and episodes leave your library now, along with your watched status on them. If their key or login just stopped working, use Reconnect instead.')) {
                     call('DELETE', 'Jellyshare/Friends/' + remove.getAttribute('data-remove')).then(load);
                 }
             });
@@ -267,6 +380,15 @@
             });
 
             page.querySelector('#PeerList').addEventListener('change', function (e) {
+                const libraries = e.target.closest('[data-peer-libraries]');
+                if (libraries) {
+                    call('POST', 'Jellyshare/Peers/' + libraries.getAttribute('data-peer-libraries') + '/Options', { LibraryIds: tickedLibraries(libraries) }).then(null, function (err) {
+                        e.target.checked = !e.target.checked;
+                        errorText(err).then(function (t) { Dashboard.alert(t); });
+                    });
+                    return;
+                }
+
                 const box = e.target.closest('[data-peer-opt]');
                 if (!box) {
                     return;
@@ -281,7 +403,9 @@
 
             page.querySelector('#PeerList').addEventListener('click', function (e) {
                 const revoke = e.target.closest('[data-revoke]');
-                if (revoke && confirm('Revoke this server? Its direct links stop working immediately.')) {
+                if (revoke && confirm(revoke.getAttribute('data-is-key') === 'true'
+                    ? 'Revoke this key? They can no longer list or play anything here, starting now.'
+                    : 'Revoke this server? Its direct links stop working immediately. To stop sharing entirely, also disable the user you made for them.')) {
                     call('DELETE', 'Jellyshare/Peers/' + revoke.getAttribute('data-revoke')).then(load);
                 }
             });

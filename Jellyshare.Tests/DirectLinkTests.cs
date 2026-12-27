@@ -78,6 +78,7 @@ public class DirectLinkTests
     [Theory]
     [InlineData("http://127.0.0.1:8096/Jellyshare/Stream/0123456789abcdef0123456789abcdef/abc123?sig=x", "abc123")]
     [InlineData("http://127.0.0.1:8096/jellyfin/Jellyshare/Stream/0123456789abcdef0123456789abcdef/abc123", "abc123")]
+    [InlineData("http://127.0.0.1:8096/Jellyshare/Stream/0123456789abcdef0123456789abcdef/abc123?sig=x&via=1&subs=W10", "abc123")] // written by 0.2.2 - 0.2.5
     public void Parses_our_stream_addresses(string path, string expectedItem)
     {
         Assert.True(DirectRouter.TryParseStreamPath(path, out var friendId, out var item));

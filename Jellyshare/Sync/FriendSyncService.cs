@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
@@ -42,12 +43,10 @@ public class FriendSyncService
     private readonly OfflineFriends _offline;
     private readonly OneCopy _oneCopy;
     private readonly StrmFiles _files;
-    private readonly SubtitleFiles _subtitles;
     private readonly FriendFolders _folders;
     private readonly ShowLibraryFolders _showLibraries;
     private readonly ILogger<FriendSyncService> _logger;
     private readonly SemaphoreSlim _lock = new(1, 1);
-    private bool _oldSubtitlesRemoved;
 
     public FriendSyncService(
         ILibraryManager libraryManager,
@@ -67,7 +66,6 @@ public class FriendSyncService
         _offline = offline;
         _oneCopy = oneCopy;
         _files = new StrmFiles(logger);
-        _subtitles = new SubtitleFiles(logger);
         _folders = new FriendFolders(_files, logger);
         _showLibraries = new ShowLibraryFolders(libraryManager, logger);
         _logger = logger;
@@ -186,7 +184,7 @@ public class FriendSyncService
                     _files.WriteMovies(
                         dirs[friend.Id],
                         moviePlans[friend.Id],
-                        s => SyncPlanner.StrmUrl(streamBase, friend, s.ItemId, secret, s.ViaFriend, s.Subtitles),
+                        s => SyncPlanner.StrmUrl(streamBase, friend, s.ItemId, secret, s.ViaFriend),
                         changedFolders);
                 }
 
@@ -209,7 +207,7 @@ public class FriendSyncService
                     _files.WriteShows(
                         dirs[friend.Id],
                         showPlans[friend.Id],
-                        s => SyncPlanner.StrmUrl(streamBase, s.Friend, s.ItemId, secret, s.ViaFriend, s.Subtitles),
+                        s => SyncPlanner.StrmUrl(streamBase, s.Friend, s.ItemId, secret, s.ViaFriend),
                         changedFolders);
                 }
 
@@ -218,21 +216,12 @@ public class FriendSyncService
                 layoutChanged |= librariesChanged;
             }
 
-            // Subtitles now live inside each .strm; clear out files older versions downloaded.
-            // Once per server start is enough.
-            var oldSubtitles = 0;
-            if (!_oldSubtitlesRemoved)
-            {
-                oldSubtitles = ourRoots.Sum(root => _subtitles.RemoveDownloaded(root, changedFolders));
-                _oldSubtitlesRemoved = true;
-            }
-
             var results = new Dictionary<Guid, string>();
             for (var i = 0; i < friends.Count; i++)
             {
                 var friend = friends[i];
                 results[friend.Id] = catalogs[i].Error is { } error
-                    ? "Could not reach server: " + error
+                    ? error
                     : counts[friend.Id].Describe(movieRoot is not null, showRoot is not null, catalogs[i].Reshared is not null, friend);
                 summary.Messages.Add($"{friend.Name}: {results[friend.Id]}");
             }
@@ -240,14 +229,6 @@ public class FriendSyncService
             if (libraryNote is not null)
             {
                 summary.Messages.Add(libraryNote);
-            }
-
-            if (oldSubtitles > 0)
-            {
-                summary.Messages.Add(string.Format(
-                    CultureInfo.InvariantCulture,
-                    "Removed {0} downloaded subtitle files: subtitles are now fetched from friends only when picked.",
-                    oldSubtitles));
             }
 
             progress?.Report(80);
@@ -334,7 +315,7 @@ public class FriendSyncService
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Jellyshare: could not reach {Friend}", friend.Name);
-            catalog.Error = ex.Message;
+            catalog.Error = ex is FriendServerException ? ex.Message : "Could not reach server: " + ex.Message;
         }
 
         return catalog;
@@ -368,7 +349,7 @@ public class FriendSyncService
 
             return new FriendCatalog { Movies = m, Series = s, Episodes = e };
         }
-        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException)
+        catch (Exception ex) when (IsNetworkTrouble(ex, cancellationToken))
         {
             _logger.LogInformation(ex, "Jellyshare: friends-of-friends list from {Friend} failed", friend.Name);
             return null;
@@ -386,6 +367,7 @@ public class FriendSyncService
                 Id = friend.Id,
                 Url = friend.Url,
                 AccessToken = friend.AccessToken,
+                ShareKey = friend.ShareKey,
                 CfAccessClientId = friend.CfAccessClientId,
                 CfAccessClientSecret = friend.CfAccessClientSecret,
                 PeerId = friend.PeerId,
@@ -403,11 +385,15 @@ public class FriendSyncService
                 });
             }
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex) when (IsNetworkTrouble(ex, cancellationToken))
         {
             _logger.LogInformation(ex, "Jellyshare: direct-link check with {Friend} failed", friend.Name);
         }
     }
+
+    /// <summary>Their server failed, answered nonsense or took too long; not us stopping.</summary>
+    private static bool IsNetworkTrouble(Exception ex, CancellationToken cancellationToken) =>
+        ex is HttpRequestException or JsonException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested);
 
     /// <summary>
     /// Asks Jellyfin to rescan only the folders that changed, the way it reacts to files changing
@@ -471,14 +457,7 @@ public class FriendSyncService
     /// <summary>Real (non-virtual) items of a kind, excluding anything inside Jellyshare's own folders.</summary>
     private IEnumerable<BaseItem> LocalItems(BaseItemKind kind, string[] excludeRoots)
     {
-        var query = new InternalItemsQuery
-        {
-            IncludeItemTypes = new[] { kind },
-            Recursive = true,
-            IsVirtualItem = false,
-        };
-
-        return _libraryManager.GetItemList(query)
+        return _libraryManager.GetItemList(JellyshareLibrary.ReadOnlyQuery(kind))
             .Where(i => i.Path is null || !excludeRoots.Any(r => IsInside(i.Path, r)));
     }
 

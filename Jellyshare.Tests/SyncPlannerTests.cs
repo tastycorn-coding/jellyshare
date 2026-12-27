@@ -185,4 +185,52 @@ public class SyncPlannerTests
         Assert.Equal(1, added);
         Assert.Contains(Path.Combine("Specials", "Lost S00E01.strm"), plan.Shows.Single().Value.Keys);
     }
+
+    // ---------------------------------------------------------------- odd or hostile answers
+
+    [Theory]
+    [InlineData(int.MaxValue)]
+    [InlineData(20231201)] // a date read as an episode number
+    public void An_absurd_episode_range_counts_as_one_episode(int end)
+    {
+        var plan = new ShowPlan();
+        var claimed = new HashSet<string>();
+        SyncPlanner.PlanEpisodes(new[] { Show("s", "Lost", tvdb: "73739") }, new[] { Ep("e1", "s", 1, 1, end) }, claimed, Alice, plan, out _);
+
+        Assert.Contains(Path.Combine("Season 01", "Lost S01E01.strm"), plan.Shows.Single().Value.Keys);
+        Assert.Single(claimed);
+    }
+
+    [Fact]
+    public void An_absurd_range_from_a_negative_number_ends_too()
+    {
+        Assert.Single(SyncPlanner.EpisodeKeys(new List<string> { "tvdb:1" }, 1, int.MinValue, int.MaxValue, null, null));
+    }
+
+    [Theory]
+    [InlineData("..", "Untitled")]
+    [InlineData(". .", "Untitled")]
+    [InlineData(".. ..", "Untitled")]
+    [InlineData("  ", "Untitled")]
+    [InlineData(null, "Untitled")]
+    [InlineData("AC/DC: Live", "AC DC  Live")]
+    [InlineData("Mr. Robot", "Mr. Robot")]
+    public void Titles_become_safe_file_names(string? title, string expected)
+    {
+        if (OperatingSystem.IsWindows() || title?.Contains(':') != true)
+        {
+            Assert.Equal(expected, SyncPlanner.SafeName(title));
+        }
+    }
+
+    [Fact]
+    public void Endless_titles_and_ids_still_fit_in_a_file_name()
+    {
+        var movie = Movie("a1", new string('x', 5000), 1999, tmdb: new string('9', 5000));
+        var folder = PlanMovies(new[] { movie }, new HashSet<string>(), out _).Keys.Single();
+        Assert.True((folder + ".strm").Length <= 255);
+
+        // Cut between characters, not through one (this emoji is two chars).
+        Assert.False(char.IsHighSurrogate(SyncPlanner.SafeName("x" + string.Concat(Enumerable.Repeat("\U0001F600", 200)))[^1]));
+    }
 }

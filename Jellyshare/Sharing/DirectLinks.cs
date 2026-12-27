@@ -76,6 +76,7 @@ public class DirectLinkTracker
     /// </summary>
     public bool TryTouch(string sig, long t, DateTimeOffset now, int idleMinutes, int maxHours)
     {
+        sig = sig.ToLowerInvariant(); // valid in either case, but one link is one entry
         var issued = DateTimeOffset.FromUnixTimeSeconds(t);
         var last = _lastPlayed.TryGetValue(sig, out var seen) ? seen : issued;
         if (now - last > TimeSpan.FromMinutes(idleMinutes))
